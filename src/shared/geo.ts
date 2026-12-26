@@ -1,5 +1,6 @@
 import type { Aircraft, FlightPlan } from "./types.ts";
 import { fixes, airportPositions } from "./navdata/Fixes.ts";
+import { ALIASES, SIDS, STARS } from "./procedures.ts";
 
 /** Konstanten aus der 24data-Doku. */
 export const STUDS_PER_NM = 3307.14286;
@@ -89,15 +90,47 @@ export function lookupPoint(id: string): (Point & { id: string }) | undefined {
   return fix && { id: key, x: fix.x, y: fix.y };
 }
 
-/** Löst Route gegen bekannte Fixes auf. Unbekannte Tokens (SIDs, DCT …) werden gemeldet, nie geraten. */
-export function resolveRoute(plan: FlightPlan) {
-  const tokens = plan.route && plan.route !== "N/A" ? plan.route.split(/[\s.,>\-/]+/).filter(Boolean) : [];
-  const points: (Point & { id: string })[] = [];
+type Named = Point & { id: string };
+const points = (ids: string) => ids.split(" ").flatMap((id) => lookupPoint(id) ?? []);
+
+/**
+ * Löst Route gegen bekannte Fixes und SIDs/STARs auf. Unbekannte Tokens werden gemeldet, nie geraten.
+ * Ohne Waypoints (N/A, Radar Vectors) bleibt die direkte Linie zwischen den Flughäfen.
+ */
+export function resolveRoute(plan: FlightPlan, runway = "") {
+  const tokens = plan.route && plan.route !== "N/A"
+    ? plan.route.toUpperCase().split(/[\s.,>\-\/]+/).filter((t) => t && !/^(RADAR|VECTORS?|RV|DCT|DIRECT|SID|STAR)$/.test(t)) : [];
+  const out: Named[] = [];
   const unresolved: string[] = [];
-  for (const id of [plan.departing, ...tokens, plan.arriving]) {
-    const p = lookupPoint(id);
-    if (p) points.push(p);
-    else if (!/^DCT$/i.test(id)) unresolved.push(id);
+  const procedures: string[] = [];
+  const add = (...list: Named[]) => { for (const p of list) if (out.at(-1)?.id !== p.id) out.push(p); };
+  const departing = lookupPoint(plan.departing);
+  if (departing) add(departing);
+  else if (plan.departing) unresolved.push(plan.departing);
+
+  for (const token of tokens) {
+    const m = token.match(/^([A-Z]+?)1([A-Z])?$/);
+    const name = m && (ALIASES[m[1]] ?? m[1]);
+    const sid = SIDS.find((p) => p.name === name && p.airport === plan.departing);
+    const star = STARS.find((p) => p.name === name && p.airport === plan.arriving);
+    if (sid) {
+      const variant = sid.variants[sid.byRunway ? runway.slice(0, 2) : (m![2] ?? "")];
+      add(...points(variant ?? sid.exit));
+      procedures.push(`SID ${token}${variant ? "" : " (Variante offen)"}`);
+    } else if (star) {
+      const paths = star.paths.map(points);
+      const last = out.at(-1);
+      const entry = paths.filter((p) => p[0].id === last?.id).sort((a, b) => b.length - a.length)[0]
+        ?? paths.sort((a, b) => (last ? distanceNm(last, a[0]) - distanceNm(last, b[0]) : 0))[0];
+      add(...entry);
+      procedures.push(`STAR ${token}`);
+    } else {
+      const p = lookupPoint(token);
+      if (p) add(p); else unresolved.push(token);
+    }
   }
-  return { points, unresolved };
+  const arriving = lookupPoint(plan.arriving);
+  if (arriving) add(arriving);
+  else if (plan.arriving) unresolved.push(plan.arriving);
+  return { points: out, unresolved, procedures };
 }

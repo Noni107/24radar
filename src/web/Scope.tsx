@@ -26,7 +26,7 @@ export function Scope() {
     const ctx = canvas.getContext("2d")!;
     let dirty = true, frame = 0, sectorSrc = "", sectors: SectorLine[] = [], focusN = 0;
     let measure: { a: Point; b: Point } | null = null;
-    let drag: { kind: "pan" | "measure" | "tag"; x: number; y: number; moved: boolean; id?: string } | null = null;
+    let drag: { kind: "pan" | "measure" | "tag"; x: number; y: number; moved: boolean; id?: string; menu?: boolean } | null = null;
     let tags: { id: string; x: number; y: number; w: number; h: number }[] = [];
 
     const W = () => canvas.clientWidth, H = () => canvas.clientHeight;
@@ -106,7 +106,7 @@ export function Scope() {
 
       const plan = sel && planOf(s, sel.callsign);
       if (plan) {
-        const { points } = resolveRoute(plan);
+        const { points } = resolveRoute(plan, s.strips.find((z) => z.callsign === sel.callsign)?.runway);
         ctx.strokeStyle = ctx.fillStyle = c.routeColor;
         ctx.setLineDash([8, 5]); line(points); ctx.setLineDash([]);
         for (const p of points) ctx.fillText(p.id, sx(p.x) + 5, sy(p.y) + 14);
@@ -146,7 +146,7 @@ export function Scope() {
         if (assumed) ctx.fill();
         ctx.stroke();
         if (c.vectorSec) line([a.position, project(a.position, a.heading, a.groundSpeed, c.vectorSec)]);
-        if (lv) circle(x, y, (c.conflictNm / 2) * STUDS_PER_NM * view.scale);
+        if (lv) circle(x, y, c.symbolSize + 3);
         if (!c.showTags) continue;
         // Bodenlabels erst beim Heranzoomen, sonst überdecken sie den Flughafen.
         if (a.isOnGround && view.scale < 0.04 && a.callsign !== s.selected && !assumed) continue;
@@ -162,6 +162,8 @@ export function Scope() {
           const st = s.strips.find((z) => z.callsign === a.callsign);
           rows.push([[`${String(Math.round(a.heading)).padStart(3, "0")}°`, "#d9b8ff"], [a.aircraftType, "#c4ced3"]]);
           if (p?.departing || p?.arriving) rows.push([[p.departing || "????", "#5ab0ff"], ["→", "#8fa3ad"], [p.arriving || "????", "#ffb74a"]]);
+          const procs = p ? resolveRoute(p, st?.runway).procedures : [];
+          if (procs.length) rows.push(procs.map((t): Cell => [t.replace(" (Variante offen)", ""), "#7fe0d0"]));
           const given: Cell[] = [];
           if (st?.clearedFl) given.push([`CFL ${st.clearedFl}`, "#ffe36b"]);
           if (st?.runway) given.push([`RW ${st.runway}`, "#6dff8f"]);
@@ -229,11 +231,12 @@ export function Scope() {
     };
     const down = (e: PointerEvent) => {
       const p = at(e), h = hit(p);
+      if (getState().menu) setState({ menu: null });
       canvas.setPointerCapture(e.pointerId);
       if (e.button === 2 || getState().measuring) {
         const w = h ? getState().aircraft.find((a) => a.callsign === h.id)!.position : world(p.x, p.y);
         measure = { a: w, b: w };
-        drag = { kind: "measure", ...p, moved: false };
+        drag = { kind: "measure", ...p, moved: false, id: h?.id, menu: e.button === 2 };
       } else drag = { kind: h?.tag ? "tag" : "pan", ...p, moved: false, id: h?.id };
       redraw();
     };
@@ -255,7 +258,11 @@ export function Scope() {
     };
     const up = (e: PointerEvent) => {
       if (drag && !drag.moved && drag.kind !== "measure") select(hit(at(e))?.id ?? null);
-      if (drag?.kind === "measure") { if (!drag.moved) measure = null; setState({ measuring: false }); }
+      if (drag?.kind === "measure") {
+        if (!drag.moved) measure = null;
+        // Rechtsklick ohne Ziehen auf ein Flugzeug öffnet das Menü.
+        setState({ measuring: false, menu: drag.menu && !drag.moved && drag.id ? { callsign: drag.id, x: drag.x, y: drag.y } : null });
+      }
       drag = null;
       redraw();
     };

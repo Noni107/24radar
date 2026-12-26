@@ -1,22 +1,46 @@
 import { useState } from "react";
+import { airportData } from "../shared/navdata/AirportData.ts";
 import { login, updateSettings, useStore, system } from "./store.ts";
 import { DEFAULT_SETTINGS, type Settings as S } from "./settings.ts";
 import { parseSectorFile } from "./Scope.tsx";
 
+const POSITIONS: Record<string, string> = { CTR: "Center", TWR: "Tower", GND: "Ground" };
+const ORDER = ["CTR", "TWR", "GND"];
+/** Ein FIR je Flughafen mit Center; die Plätze darin laut ptfs-navdata. */
+const FIRS = airportData.filter((a) => a.stations.CTR).sort((a, b) => a.name.localeCompare(b.name));
+const info = (icao: string) => airportData.find((a) => a.code === icao)!;
+
 /** Eigene Position: rein lokal, steuert Strips, ATIS und Anfluglinien. Ohne Login keine Prüfung. */
 export function Station() {
   const s = useStore();
-  const ids = s.positions.map((p) => ({ id: `${p.airport}_${p.position}`, holder: p.holder })).sort((a, b) => a.id.localeCompare(b.id));
-  const [choice, setChoice] = useState(s.station ?? "");
+  const [icao0, pos0] = (s.station ?? "IRFD_TWR").split("_");
+  const firOf = (icao: string) => (FIRS.find((f) => f.code === icao) ?? FIRS.find((f) => f.topDowns.includes(icao as never)) ?? FIRS[0]).code;
+  const [fir, setFir] = useState(firOf(icao0));
+  const [airport, setAirport] = useState(icao0);
+  const [position, setPosition] = useState(pos0);
+  const airports = [fir, ...info(fir).topDowns];
+  const positions = ORDER.filter((p) => p in info(airport).stations);
+  const pos = positions.includes(position as "TWR") ? position : positions[0];
+  const id = `${airport}_${pos}`;
+  const holder = s.positions.find((p) => p.airport === airport && p.position === pos)?.holder;
+  const pickAirport = (a: string) => { setAirport(a); setPosition(""); };
+  const row = (label: string, value: string, onChange: (v: string) => void, options: [string, string][]) => (
+    <label className="flex items-center gap-2"><span className="w-20">{label}</span>
+      <select className="fld flex-1" value={value} onChange={(e) => onChange(e.target.value)}>{options.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select>
+    </label>
+  );
   return (
     <>
-      <select className="fld w-full" value={choice} onChange={(e) => setChoice(e.target.value)}>
-        <option value="">Station wählen …</option>
-        {ids.map((p) => <option key={p.id} value={p.id}>{p.id} — {p.holder ?? "frei"}</option>)}
-      </select>
-      <div className="mt-1 flex gap-1">
-        <button className="btn" disabled={!choice || choice === s.station} onClick={() => login(choice)}>EINLOGGEN</button>
-        <button className="btn" disabled={!s.station} onClick={() => { setChoice(""); login(null); }}>AUSLOGGEN</button>
+      <fieldset className="flex flex-col gap-1 border border-gray-500 px-2 pb-2">
+        <legend className="px-1">Connection</legend>
+        {row("FIR", fir, (f) => { setFir(f); pickAirport(f); }, FIRS.map((f) => [f.code, `${f.code} - ${f.name}`]))}
+        {row("Airport", airport, pickAirport, airports.map((a) => [a, `${a} - ${info(a).name}`]))}
+        {row("Position", pos, setPosition, positions.map((p) => [p, `${p} - ${POSITIONS[p]}`]))}
+      </fieldset>
+      <div className="mt-1 flex items-center gap-2">
+        <b>{id}</b><span>{info(airport).stations[pos as "TWR"]}</span><span className="text-gray-400">{holder ?? "frei"}</span>
+        <button className="btn ml-auto" disabled={id === s.station} onClick={() => login(id)}>Connect</button>
+        <button className="btn" disabled={!s.station} onClick={() => login(null)}>Disconnect</button>
       </div>
       <p className="mt-1 text-gray-500">Nur deine Ansicht. Es wird nicht geprüft, ob du die Station im Spiel hältst.</p>
     </>
@@ -75,7 +99,7 @@ export function Help() {
   const { settings: k } = useStore();
   return (
     <pre className="whitespace-pre-wrap">{`Maus: ziehen = Karte · Rad = Zoom · Klick = Flugzeug wählen · Label ziehen
-      rechte Taste ziehen = messen
+      rechte Taste ziehen = messen · Rechtsklick auf Flugzeug = Menü
 Tasten: ${k.keySearch} Kommando · ${k.keyMeasure} Messen · ${k.keyRings} Ringe · ${k.keyFixes} Waypoints · ${k.keyTags} Labels
         ${k.keyList} Flight List · ${k.keyStrips} Strips · ${k.keyStation} Station · ${k.keySequence} Sequenz · ${k.keyCenter} zentrieren · ${k.keyAssume} Assume (oder Doppelklick) · +/- Zoom · Esc abwählen
 Kommandos: .find CALLSIGN   .center ICAO|FIX   .rings NM   .vector SEK   .apt ICAO
@@ -83,6 +107,7 @@ Kommandos: .find CALLSIGN   .center ICAO|FIX   .rings NM   .vector SEK   .apt IC
 Presets oben: GND / TWR / APP / CTR zoomen auf den gewählten Flughafen
 
 Navigationsdaten: ptfs-navdata (github.com/awdev1/ptfs-navdata), CC BY-NC 4.0
+SIDs/STARs: aus den Charts von Treelon/ptfs-charts abgelesen (CC BY-SA 4.0)
 Küsten, Sektoren, Runways: github.com/atasoftofficial/atc24radar (GPL-3.0),
   Küstenlinie ursprünglich aus github.com/t-arpin/atc24radar
 Bodenlayouts: github.com/Treelon/ptfs-charts (CC BY-SA 4.0), umgerechnet

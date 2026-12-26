@@ -5,7 +5,7 @@ import { bearing, distanceNm, lookupPoint, resolveRoute, secondsToFly } from "..
 import { STRIP_BAYS, type Aircraft, type Strip, type StripBay } from "../shared/types.ts";
 import { concernsStation, stationAirports } from "../shared/station.ts";
 import { activeRunways } from "./layers.ts";
-import { centerOn, getState, nameOf, toggleAssume, planOf, saveStrip, select, setManualPlan, setState, toggle, useStore, type State } from "./store.ts";
+import { assignSquawk, centerOn, getState, nameOf, toggleAssume, planOf, saveStrip, select, setManualPlan, setState, toggle, useStore, type State } from "./store.ts";
 
 const NA = "n/v";
 const fl = (ft: number) => String(Math.round(ft / 100)).padStart(3, "0");
@@ -59,7 +59,7 @@ function AssumeButton({ id, small }: { id: string; small?: boolean }) {
 
 function Field({ label, value, onSave, max }: { label: string; value: string; onSave: (v: string) => void; max: number }) {
   return (
-    <label className="flex gap-1"><span className="w-20 text-gray-400">{label}</span>
+    <label className="flex gap-1"><span className="w-24 shrink-0 text-gray-400">{label}</span>
       <input key={value} className="fld w-full" maxLength={max} defaultValue={value}
         onBlur={(e) => e.target.value !== value && onSave(e.target.value.toUpperCase())}
         onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
@@ -67,43 +67,72 @@ function Field({ label, value, onSave, max }: { label: string; value: string; on
   );
 }
 
+const Block = ({ title, children }: { title: string; children: React.ReactNode }) => (
+  <section className="block"><h4>{title}</h4><div>{children}</div></section>
+);
+const Cell = ({ label, value, wide, color }: { label: string; value: React.ReactNode; wide?: boolean; color?: string }) => (
+  <div className={wide ? "col-span-2" : ""}><div className="text-gray-500">{label}</div><div className={`break-words ${color ?? "text-gray-100"}`}>{value}</div></div>
+);
+
 export function FlightData() {
   const s = useStore();
   const a = s.aircraft.find((x) => x.callsign === s.selected);
   if (!a) return <p>Kein Flugzeug ausgewählt.</p>;
   const p = planOf(s, a.callsign);
   const st = stripOf(s, a.callsign);
-  const route = p && resolveRoute(p);
+  const assumed = s.assumed.includes(a.callsign);
+  const route = p && resolveRoute(p, st?.runway);
   const dest = p && lookupPoint(p.arriving);
   const nm = dest ? distanceNm(a.position, dest) : null;
   const eta = nm !== null ? secondsToFly(nm, a.groundSpeed) : null;
-  const rows: [string, string][] = [
-    ["Typ", a.aircraftType], ["Regeln", p?.flightrules ?? NA],
-    ["ADEP → ADES", p ? `${p.departing} → ${p.arriving}` : NA], ["Plan-FL", p?.flightlevel ?? NA], ["Route", p?.route ?? NA],
-    ["Höhe", `${Math.round(a.altitude)} ft`], ["VS (ber.)", s.vs[a.callsign] !== undefined ? `${s.vs[a.callsign]} ft/min` : NA],
-    ["IAS / GS", `${Math.round(a.speed)} / ${Math.round(a.groundSpeed)} kt`], ["Heading", `${hdg(a.heading)}°`], ["Wind", a.wind || NA],
-    ["Position", `x ${Math.round(a.position.x)}  y ${Math.round(a.position.y)}`],
-    ["Status", a.isEmergencyOccuring ? "NOTFALL" : a.isOnGround === undefined ? NA : a.isOnGround ? "Boden (Taxi)" : "Airborne"],
-    ["Bis Ziel", nm === null ? NA : `${nm.toFixed(1)} NM${eta ? ` · ~${Math.ceil(eta / 60)} min (ber.)` : ""}`],
-  ];
+  const direct = !p || !p.route || /^(N\/A|.*VECTOR.*|DCT|DIRECT)$/i.test(p.route.trim());
+  const status = a.isEmergencyOccuring ? "NOTFALL" : a.isOnGround === undefined ? NA : a.isOnGround ? "Boden" : "Airborne";
   return (
     <>
-      <div className="mb-1 flex justify-between text-sm text-white"><b>{nameOf(s, a.callsign)}</b><AssumeButton id={a.callsign} /><button className="btn" onClick={() => centerOn(a.position)}>Zentrieren</button></div>
-      {(s.assumed.includes(a.callsign) ? rows : rows.filter(([k]) => ["Typ", "ADEP → ADES", "Höhe", "IAS / GS"].includes(k))).map(([k, v]) => <div key={k} className="flex gap-1"><span className="w-20 shrink-0 text-gray-400">{k}</span><span className="break-all">{v}</span></div>)}
-      {!s.assumed.includes(a.callsign) ? <p className="mt-2 text-gray-500">ASSUME zeigt alle Daten und Eingabefelder.</p> : <>
-      {!!route?.unresolved.length && <div className="text-yellow-400">Nicht darstellbar: {route.unresolved.join(" ")}</div>}
-      <div className="mt-2 border-t border-gray-700 pt-1 text-gray-400">Flugplan von Hand (ersetzt den gemeldeten)</div>
-      <Field label="Callsign" value={nameOf(s, a.callsign)} max={24} onSave={(v) => setManualPlan(a, { callsign: v })} />
-      <Field label="ADEP" value={p?.departing ?? ""} max={4} onSave={(v) => setManualPlan(a, { departing: v })} />
-      <Field label="ADES" value={p?.arriving ?? ""} max={4} onSave={(v) => setManualPlan(a, { arriving: v })} />
-      <Field label="Route" value={p?.route ?? ""} max={200} onSave={(v) => setManualPlan(a, { route: v })} />
-      <div className="mt-2 border-t border-gray-700 pt-1 text-gray-400">Controller-Eingaben (nur auf diesem Gerät)</div>
-      <Field label="Squawk" value={st?.squawk ?? ""} max={4} onSave={(v) => saveStrip(a.callsign, { squawk: v })} />
-      <Field label="Cleared FL" value={st?.clearedFl ?? ""} max={5} onSave={(v) => saveStrip(a.callsign, { clearedFl: v })} />
-      <Field label="Runway" value={st?.runway ?? ""} max={5} onSave={(v) => saveStrip(a.callsign, { runway: v })} />
-      <Field label="SID/STAR" value={st?.procedure ?? ""} max={20} onSave={(v) => saveStrip(a.callsign, { procedure: v })} />
-      <Field label="Notiz" value={st?.note ?? ""} max={200} onSave={(v) => saveStrip(a.callsign, { note: v })} />
-      {!st && <button className="btn mt-1" onClick={() => saveStrip(a.callsign, {})}>Strip anlegen</button>}
+      <div className="mb-1 flex items-center gap-1">
+        <b className="mr-auto text-base text-white">{nameOf(s, a.callsign)}</b>
+        <AssumeButton id={a.callsign} /><button className="btn" onClick={() => centerOn(a.position)}>Zentrieren</button>
+      </div>
+      <Block title="FLUGPLAN">
+        <Cell label="ADEP" value={p?.departing || NA} color="text-sky-400" />
+        <Cell label="ADES" value={p?.arriving || NA} color="text-amber-400" />
+        <Cell label="Typ" value={a.aircraftType} />
+        <Cell label="Regeln / FL" value={`${p?.flightrules ?? NA} / ${p?.flightlevel ?? NA}`} />
+        <Cell label="Route" wide value={direct ? "Radar Vectors (direkt)" : p!.route} />
+        {!!route?.procedures.length && <Cell label="SID / STAR" wide color="text-teal-300" value={route.procedures.join(" · ")} />}
+        {!!route?.unresolved.length && <Cell label="Nicht darstellbar" wide color="text-yellow-400" value={route.unresolved.join(" ")} />}
+      </Block>
+      <Block title="LIVE">
+        <Cell label="Höhe" value={`${Math.round(a.altitude)} ft`} />
+        <Cell label="GS / IAS" value={`${Math.round(a.groundSpeed)} / ${Math.round(a.speed)} kt`} />
+        <Cell label="Squawk" value={st?.squawk || "----"} color="text-pink-300" />
+        <Cell label="Status" value={status} color={a.isEmergencyOccuring ? "text-red-500" : undefined} />
+        {assumed && <>
+          <Cell label="Heading" value={`${hdg(a.heading)}°`} />
+          <Cell label="VS (ber.)" value={s.vs[a.callsign] !== undefined ? `${s.vs[a.callsign]} ft/min` : NA} />
+          <Cell label="Wind" value={a.wind || NA} />
+          <Cell label="Bis Ziel (ber.)" value={nm === null ? NA : `${nm.toFixed(1)} NM${eta ? ` · ${Math.ceil(eta / 60)} min` : ""}`} />
+        </>}
+      </Block>
+      {!assumed ? <p className="mt-1 text-gray-500">ASSUME zeigt alle Daten und Eingabefelder.</p> : <>
+        <Block title="FREIGABE">
+          <div className="col-span-2">
+            <div className="flex gap-1"><Field label="Squawk" value={st?.squawk ?? ""} max={4} onSave={(v) => saveStrip(a.callsign, { squawk: v })} />
+              <button className="btn" onClick={() => assignSquawk(a.callsign)}>neu</button></div>
+            <Field label="Cleared FL" value={st?.clearedFl ?? ""} max={5} onSave={(v) => saveStrip(a.callsign, { clearedFl: v })} />
+            <Field label="Runway" value={st?.runway ?? ""} max={5} onSave={(v) => saveStrip(a.callsign, { runway: v })} />
+            <Field label="SID/STAR" value={st?.procedure ?? ""} max={20} onSave={(v) => saveStrip(a.callsign, { procedure: v })} />
+            <Field label="Notiz" value={st?.note ?? ""} max={200} onSave={(v) => saveStrip(a.callsign, { note: v })} />
+          </div>
+        </Block>
+        <Block title="FLUGPLAN ÄNDERN (nur dein Gerät)">
+          <div className="col-span-2">
+            <Field label="Callsign" value={nameOf(s, a.callsign)} max={24} onSave={(v) => setManualPlan(a, { callsign: v })} />
+            <Field label="ADEP" value={p?.departing ?? ""} max={4} onSave={(v) => setManualPlan(a, { departing: v })} />
+            <Field label="ADES" value={p?.arriving ?? ""} max={4} onSave={(v) => setManualPlan(a, { arriving: v })} />
+            <Field label="Route" value={p?.route ?? ""} max={200} onSave={(v) => setManualPlan(a, { route: v })} />
+          </div>
+        </Block>
       </>}
     </>
   );
@@ -159,6 +188,7 @@ export function Strips() {
         <span>Sortierung</span>
         <select className="fld" value={sort} onChange={(e) => setSort(e.target.value as typeof sort)}><option value="manual">manuell</option><option value="callsign">Callsign</option><option value="dest">Ziel</option><option value="alt">Höhe</option></select>
         <span className="text-gray-500">{s.station} · {mine.join(" ")}</span>
+        <span className={s.sync === "ok" ? "text-green-400" : "text-yellow-300"}>{s.sync === "ok" ? "● geteilt" : s.sync === "fehler" ? "● nur lokal (Sync-Fehler)" : "● verbinde …"}</span>
       </div>
       <div className="flex min-h-0 flex-1 gap-1 overflow-x-auto">
         {STRIP_BAYS.map((bay) => {
@@ -260,28 +290,46 @@ export function Log() {
   );
 }
 
-/** Anflug-/Abflugfolge des gewählten Flughafens, nach Entfernung sortiert. */
+/** Abflüge und Ankünfte des gewählten Flughafens. */
 export function Sequence() {
   const s = useStore();
   const apt = lookupPoint(s.airport);
   const rows = (key: "arriving" | "departing") => s.aircraft
-    .flatMap((a) => (apt && planOf(s, a.callsign)?.[key] === s.airport ? [{ a, nm: distanceNm(a.position, apt) }] : []))
+    .flatMap((a) => {
+      const p = planOf(s, a.callsign);
+      return apt && p?.[key] === s.airport ? [{ a, p, st: stripOf(s, a.callsign), nm: distanceNm(a.position, apt) }] : [];
+    })
     .sort((x, y) => x.nm - y.nm);
-  return (
-    <>
-      <select className="fld mb-1 w-full" value={s.airport} onChange={(e) => setState({ airport: e.target.value })}>
-        {[...airportData].sort((a, b) => a.code.localeCompare(b.code)).map((a) => <option key={a.code} value={a.code}>{a.code} – {a.name}</option>)}
-      </select>
-      {(["arriving", "departing"] as const).map((key) => (
-        <table key={key} className="list mb-2">
-          <thead><tr><th>{key === "arriving" ? "ANKUNFT" : "ABFLUG"}</th><th>NM</th><th>ALT</th><th>GS</th><th>{key === "arriving" ? "ETA" : ""}</th></tr></thead>
-          <tbody>{rows(key).map(({ a, nm }) => {
-            const t = key === "arriving" && !a.isOnGround ? secondsToFly(nm, a.groundSpeed) : null;
-            return <tr key={a.callsign} className={s.selected === a.callsign ? "sel" : ""} onClick={() => select(a.callsign)}><td>{nameOf(s, a.callsign)}</td><td>{nm.toFixed(1)}</td><td>{fl(a.altitude)}</td><td>{Math.round(a.groundSpeed)}</td><td>{t ? `~${Math.ceil(t / 60)} min` : ""}</td></tr>;
+  const table = (key: "departing" | "arriving") => {
+    const dep = key === "departing";
+    const list = rows(key);
+    return (
+      <div className="min-w-0 flex-1">
+        <div className={`board ${dep ? "bg-sky-900" : "bg-amber-900"}`}>{dep ? "DEPARTURES" : "ARRIVALS"} ({list.length})</div>
+        <table className="list">
+          <thead><tr><th>CALLSIGN</th><th>TYP</th><th>{dep ? "ZIEL" : "VON"}</th>{dep ? <><th>FL</th><th>RW</th><th>SID</th></> : <><th>ALT</th><th>NM</th><th>ETA</th></>}<th>SQ</th><th>STATUS</th></tr></thead>
+          <tbody>{list.map(({ a, p, st, nm }) => {
+            const eta = !dep && !a.isOnGround ? secondsToFly(nm, a.groundSpeed) : null;
+            const sid = st?.procedure || resolveRoute(p, st?.runway).procedures.find((x) => x.startsWith("SID"))?.split(" ")[1] || "–";
+            return (
+              <tr key={a.callsign} className={s.selected === a.callsign ? "sel" : ""} onClick={() => select(a.callsign)} onDoubleClick={() => centerOn(a.position)}>
+                <td className="text-white">{nameOf(s, a.callsign)}</td><td>{a.aircraftType}</td><td>{dep ? p.arriving : p.departing}</td>
+                {dep ? <><td>{p.flightlevel}</td><td>{st?.runway || "–"}</td><td>{sid}</td></> : <><td>{fl(a.altitude)}</td><td>{nm.toFixed(1)}</td><td>{eta ? `${Math.ceil(eta / 60)} min` : "–"}</td></>}
+                <td className="text-pink-300">{st?.squawk || "----"}</td><td>{st?.bay ?? (a.isOnGround ? "GND" : "AIR")}</td>
+              </tr>
+            );
           })}</tbody>
         </table>
-      ))}
-      <p className="text-gray-500">Nur Flüge mit bekanntem Flugplan. ETA = Luftlinie bei aktueller GS.</p>
+        {!list.length && <p className="text-gray-500">Keine Flüge mit Flugplan.</p>}
+      </div>
+    );
+  };
+  return (
+    <>
+      <select className="fld mb-1" value={s.airport} onChange={(e) => setState({ airport: e.target.value })}>
+        {[...airportData].sort((a, b) => a.code.localeCompare(b.code)).map((a) => <option key={a.code} value={a.code}>{a.code} – {a.name}</option>)}
+      </select>
+      <div className="flex flex-wrap gap-3">{table("departing")}{table("arriving")}</div>
     </>
   );
 }

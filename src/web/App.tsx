@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { airportData } from "../shared/navdata/AirportData.ts";
 import { lookupPoint } from "../shared/geo.ts";
 import type { GameServer } from "../shared/types.ts";
-import { centerOn, getState, nameOf, toggleAssume, openStream, select, setState, system, toggle, updateSettings, useStore, type Win } from "./store.ts";
+import { centerOn, getState, leaveRoom, nameOf, removeStrip, saveStrip, toggleAssume, openStream, select, setState, system, toggle, updateSettings, useStore, type Win } from "./store.ts";
 import type { Settings as S } from "./settings.ts";
 import { Scope, cursor } from "./Scope.tsx";
 import { Window } from "./Window.tsx";
@@ -53,6 +53,23 @@ function StatusBar({ input }: { input: React.RefObject<HTMLInputElement | null> 
   );
 }
 
+function ContextMenu() {
+  const s = useStore();
+  const m = s.menu;
+  const a = m && s.aircraft.find((x) => x.callsign === m.callsign);
+  if (!m || !a) return null;
+  const item = (label: string, run: () => void) => <button onClick={() => { run(); setState({ menu: null }); }}>{label}</button>;
+  return (
+    <div className="menu" style={{ left: Math.min(m.x, window.innerWidth - 170), top: Math.min(m.y, window.innerHeight - 200) }}>
+      <div>{nameOf(s, a.callsign)}</div>
+      {item(s.assumed.includes(a.callsign) ? "Unassume" : "Assume", () => toggleAssume(a.callsign))}
+      {item("Flight Data", () => select(a.callsign))}
+      {item("Zentrieren", () => centerOn(a.position))}
+      {s.strips.some((x) => x.callsign === a.callsign) ? item("Strip entfernen", () => removeStrip(a.callsign)) : item("Strip anlegen", () => saveStrip(a.callsign, {}))}
+    </div>
+  );
+}
+
 function Workspace() {
   const s = useStore();
   const input = useRef<HTMLInputElement>(null);
@@ -62,7 +79,7 @@ function Workspace() {
     const t = setInterval(() => setClock(new Date().toISOString().slice(11, 19) + "Z"), 500);
     const key = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement;
-      if (e.key === "Escape") { el.blur?.(); select(null); setState({ measuring: false }); return; }
+      if (e.key === "Escape") { el.blur?.(); select(null); setState({ measuring: false, menu: null }); return; }
       if (["INPUT", "SELECT", "TEXTAREA"].includes(el.tagName) || e.ctrlKey || e.metaKey || e.altKey) return;
       const st = getState(), k = st.settings, pressed = e.key.toLowerCase();
       const actions: [keyof S, () => void][] = [
@@ -80,7 +97,7 @@ function Workspace() {
     return () => { clearInterval(t); window.removeEventListener("keydown", key); };
   }, []);
 
-  const menu: [Win, string][] = [["station", "STATION"], ["atis", "ATIS"], ["list", "FLIGHT LIST"], ["sequence", "DEP/ARR"], ["strips", "STRIPS"], ["controllers", "CONTROLLER"], ["airport", "AIRPORT"], ["log", "MELDUNGEN"], ["tools", "TOOLS"], ["settings", "SETTINGS"], ["help", "?"]];
+  const menu: [Win, string][] = [["station", "CONNECT"], ["atis", "ATIS"], ["list", "FLIGHT LIST"], ["sequence", "DEP/ARR"], ["strips", "STRIPS"], ["controllers", "CONTROLLER"], ["airport", "AIRPORT"], ["log", "MELDUNGEN"], ["tools", "TOOLS"], ["settings", "SETTINGS"], ["help", "?"]];
   const preset = (scale: number) => { const p = lookupPoint(s.airport); if (p) centerOn(p, scale); };
   const w = s.windows;
   return (
@@ -91,22 +108,23 @@ function Workspace() {
           {airportData.map((a) => a.code).sort().map((c) => <option key={c}>{c}</option>)}
         </select>
         {([["GND", 0.3], ["TWR", 0.07], ["APP", 0.022], ["CTR", 0.008]] as const).map(([n, z]) => <button key={n} className="btn" onClick={() => preset(z)}>{n}</button>)}
-        <select className="fld ml-2" value={s.server} onChange={(e) => setState({ server: e.target.value as GameServer, aircraft: [], history: {}, selected: null, at: null, conflicts: [] })}>
+        <select className="fld ml-2" value={s.server} onChange={(e) => { leaveRoom(); setState({ server: e.target.value as GameServer, aircraft: [], history: {}, selected: null, at: null, conflicts: [] }); }}>
           <option value="main">Main Server</option><option value="event">Event Server</option></select>
         <span className="ml-auto text-white">{clock}</span>
       </nav>
       <main className="relative min-h-0 flex-1">
         <Scope />
+        <ContextMenu />
         {w.atis && <Window id="atis" title="ATIS" style={{ right: 8, top: 8, width: 360, height: 220 }}><StationAtis /></Window>}
         {w.list && <Window id="list" title="FLIGHT LIST" style={{ left: 8, top: 8, width: 520, height: 260 }}><FlightList /></Window>}
         {w.controllers && <Window id="controllers" title="CONTROLLER / FREQUENZEN" style={{ right: 376, top: 8, width: 400, height: 220 }}><Controllers /></Window>}
-        {w.flight && <Window id="flight" title="FLIGHT DATA" style={{ right: 8, top: 236, width: 300, height: 420 }}><FlightData /></Window>}
+        {w.flight && <Window id="flight" title="FLIGHT PLAN" style={{ right: 8, top: 236, width: 320, height: 470 }}><FlightData /></Window>}
         {w.airport && <Window id="airport" title="AIRPORT / ATIS" style={{ right: 320, top: 236, width: 340, height: 340 }}><Airport /></Window>}
         {w.log && <Window id="log" title="MELDUNGEN" style={{ left: 8, bottom: 8, width: 380, height: 120 }}><Log /></Window>}
         {w.strips && <Window id="strips" title="FLIGHT STRIPS" style={{ left: 8, bottom: 8, width: 1275, height: 210 }}><Strips /></Window>}
         {w.tools && <Window id="tools" title="CONTROLLER TOOLS" style={{ left: 540, top: 8, width: 320, height: 260 }}><Tools /></Window>}
-        {w.station && <Window id="station" title="STATION" style={{ left: "35%", top: 100, width: 320, height: 130 }}><Station /></Window>}
-        {w.sequence && <Window id="sequence" title="DEPARTURE / ARRIVAL" style={{ left: 8, top: 276, width: 360, height: 300 }}><Sequence /></Window>}
+        {w.station && <Window id="station" title="Connect to ATC24" style={{ left: "35%", top: 100, width: 360, height: 210 }}><Station /></Window>}
+        {w.sequence && <Window id="sequence" title="DEPARTURES / ARRIVALS" style={{ left: 8, top: 276, width: 860, height: 300 }}><Sequence /></Window>}
         {w.settings && <Window id="settings" title="SETTINGS" style={{ left: "40%", top: 40, width: 340, height: 480 }}><Settings /></Window>}
         {w.help && <Window id="help" title="HILFE" style={{ left: "30%", top: 80, width: 520, height: 230 }}><Help /></Window>}
       </main>

@@ -14,3 +14,11 @@ export function stationAirports(station: string | null): string[] {
 
 export const concernsStation = (airports: string[], plan?: FlightPlan) =>
   !!plan && (airports.includes(plan.departing) || airports.includes(plan.arriving));
+
+/** Freier 4-stelliger Oktalcode; Notfall- und Sichtflugcodes werden ausgelassen. */
+export function newSquawk(used: Set<string>, random = Math.random): string {
+  for (;;) {
+    const code = (512 + Math.floor(random() * 3072)).toString(8).padStart(4, "0");
+    if (!used.has(code) && !["1200", "2000", "7000"].includes(code)) return code;
+  }
+}
