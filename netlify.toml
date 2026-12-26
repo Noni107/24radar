@@ -1,23 +1,10 @@
-[[redirects]]
-  from = "/api/acft"
-  to = "https://24data.ptfs.app/acft-data"
-  status = 200
-  force = true
+[build]
+  command = "npm run build"
+  publish = "dist"
+  functions = "netlify/functions"
 
-[[redirects]]
-  from = "/api/acft-event"
-  to = "https://24data.ptfs.app/acft-data/event"
-  status = 200
-  force = true
-
-[[redirects]]
-  from = "/api/controllers"
-  to = "https://24data.ptfs.app/controllers"
-  status = 200
-  force = true
-
-[[redirects]]
-  from = "/api/atis"
-  to = "https://24data.ptfs.app/atis"
-  status = 200
-  force = true
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Frame-Options = "DENY"
+    X-Content-Type-Options = "nosniff"
