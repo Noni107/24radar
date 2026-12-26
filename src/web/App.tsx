@@ -2,18 +2,18 @@ import { useEffect, useRef, useState } from "react";
 import { airportData } from "../shared/navdata/AirportData.ts";
 import { lookupPoint } from "../shared/geo.ts";
 import type { GameServer } from "../shared/types.ts";
-import { centerOn, getState, openStream, select, setState, system, toggle, updateSettings, useStore, type Win } from "./store.ts";
+import { centerOn, getState, nameOf, toggleAssume, openStream, select, setState, system, toggle, updateSettings, useStore, type Win } from "./store.ts";
 import type { Settings as S } from "./settings.ts";
 import { Scope, cursor } from "./Scope.tsx";
 import { Window } from "./Window.tsx";
-import { Airport, Controllers, FlightData, FlightList, Log, Sequence, Strips, Tools } from "./panels.tsx";
+import { Airport, Controllers, FlightData, FlightList, Log, Sequence, StationAtis, Strips, Tools } from "./panels.tsx";
 import { Help, Settings, Station } from "./dialogs.tsx";
 
 function command(input: string) {
   const [cmd, arg = ""] = input.trim().split(/\s+/);
   const s = getState();
   if (cmd === ".find") {
-    const a = s.aircraft.find((x) => x.callsign.toLowerCase().includes(arg.toLowerCase()));
+    const a = s.aircraft.find((x) => `${x.callsign} ${nameOf(s, x.callsign)}`.toLowerCase().includes(arg.toLowerCase()));
     if (a && arg) { select(a.callsign); centerOn(a.position); } else system(`Nicht gefunden: ${arg}`);
   } else if (cmd === ".center") {
     const p = lookupPoint(arg);
@@ -43,7 +43,7 @@ function StatusBar({ input }: { input: React.RefObject<HTMLInputElement | null> 
         <input ref={input} className="fld w-64" placeholder=".find .center .rings .vector .apt" />
       </form>
       <span className={feed[0]} title={s.error ?? ""}>● {feed[1]}</span>
-      <span className="text-gray-400">{s.station ?? "Beobachter"}</span>
+      <span className="text-gray-400">{s.station ? `Eingeloggt: ${s.station}` : "Beobachter"}</span>
       <span title={s.plansState}>FPL {s.plans.length}</span>
       <span>{s.aircraft.length} ACFT</span>
       {!!s.conflicts.length && <button className="text-yellow-300" onClick={() => toggle("tools", true)}>⚠ {s.conflicts.length} Konflikt(e)</button>}
@@ -69,7 +69,7 @@ function Workspace() {
         ["keySearch", () => input.current?.focus()], ["keyMeasure", () => setState({ measuring: !st.measuring })],
         ["keyRings", () => updateSettings({ showRings: !k.showRings })], ["keyFixes", () => updateSettings({ showFixes: !k.showFixes })],
         ["keyTags", () => updateSettings({ showTags: !k.showTags })], ["keyList", () => toggle("list")], ["keyStrips", () => toggle("strips")],
-        ["keyStation", () => toggle("station")], ["keySequence", () => toggle("sequence")],
+        ["keyStation", () => toggle("station")], ["keyAssume", () => { if (st.selected) toggleAssume(st.selected); }], ["keySequence", () => toggle("sequence")],
         ["keyCenter", () => { const a = st.aircraft.find((x) => x.callsign === st.selected); if (a) centerOn(a.position); }],
       ];
       const hit = actions.find(([name]) => k[name] === pressed);
@@ -80,7 +80,7 @@ function Workspace() {
     return () => { clearInterval(t); window.removeEventListener("keydown", key); };
   }, []);
 
-  const menu: [Win, string][] = [["station", "STATION"], ["list", "FLIGHT LIST"], ["sequence", "DEP/ARR"], ["strips", "STRIPS"], ["controllers", "CONTROLLER"], ["airport", "AIRPORT"], ["log", "MELDUNGEN"], ["tools", "TOOLS"], ["settings", "SETTINGS"], ["help", "?"]];
+  const menu: [Win, string][] = [["station", "STATION"], ["atis", "ATIS"], ["list", "FLIGHT LIST"], ["sequence", "DEP/ARR"], ["strips", "STRIPS"], ["controllers", "CONTROLLER"], ["airport", "AIRPORT"], ["log", "MELDUNGEN"], ["tools", "TOOLS"], ["settings", "SETTINGS"], ["help", "?"]];
   const preset = (scale: number) => { const p = lookupPoint(s.airport); if (p) centerOn(p, scale); };
   const w = s.windows;
   return (
@@ -97,12 +97,13 @@ function Workspace() {
       </nav>
       <main className="relative min-h-0 flex-1">
         <Scope />
+        {w.atis && <Window id="atis" title="ATIS" style={{ right: 8, top: 8, width: 360, height: 220 }}><StationAtis /></Window>}
         {w.list && <Window id="list" title="FLIGHT LIST" style={{ left: 8, top: 8, width: 520, height: 260 }}><FlightList /></Window>}
-        {w.controllers && <Window id="controllers" title="CONTROLLER / FREQUENZEN" style={{ right: 8, top: 8, width: 400, height: 220 }}><Controllers /></Window>}
+        {w.controllers && <Window id="controllers" title="CONTROLLER / FREQUENZEN" style={{ right: 376, top: 8, width: 400, height: 220 }}><Controllers /></Window>}
         {w.flight && <Window id="flight" title="FLIGHT DATA" style={{ right: 8, top: 236, width: 300, height: 420 }}><FlightData /></Window>}
         {w.airport && <Window id="airport" title="AIRPORT / ATIS" style={{ right: 320, top: 236, width: 340, height: 340 }}><Airport /></Window>}
         {w.log && <Window id="log" title="MELDUNGEN" style={{ left: 8, bottom: 8, width: 380, height: 120 }}><Log /></Window>}
-        {w.strips && <Window id="strips" title="FLIGHT STRIPS" style={{ left: 396, bottom: 8, width: 760, height: 280 }}><Strips /></Window>}
+        {w.strips && <Window id="strips" title="FLIGHT STRIPS" style={{ left: 8, bottom: 8, width: 1275, height: 210 }}><Strips /></Window>}
         {w.tools && <Window id="tools" title="CONTROLLER TOOLS" style={{ left: 540, top: 8, width: 320, height: 260 }}><Tools /></Window>}
         {w.station && <Window id="station" title="STATION" style={{ left: "35%", top: 100, width: 320, height: 130 }}><Station /></Window>}
         {w.sequence && <Window id="sequence" title="DEPARTURE / ARRIVAL" style={{ left: 8, top: 276, width: 360, height: 300 }}><Sequence /></Window>}

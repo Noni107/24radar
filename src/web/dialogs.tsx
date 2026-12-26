@@ -1,20 +1,23 @@
-import { updateSettings, useStore, system, setState } from "./store.ts";
+import { useState } from "react";
+import { login, updateSettings, useStore, system } from "./store.ts";
 import { DEFAULT_SETTINGS, type Settings as S } from "./settings.ts";
 import { parseSectorFile } from "./Scope.tsx";
 
-/** Eigene Position: rein lokal, steuert Strips und Flughafenwahl. Ohne Login keine Prüfung. */
+/** Eigene Position: rein lokal, steuert Strips, ATIS und Anfluglinien. Ohne Login keine Prüfung. */
 export function Station() {
   const s = useStore();
-  const ids = s.positions.map((p) => ({ id: `${p.airport}_${p.position}`, airport: p.airport, holder: p.holder })).sort((a, b) => a.id.localeCompare(b.id));
+  const ids = s.positions.map((p) => ({ id: `${p.airport}_${p.position}`, holder: p.holder })).sort((a, b) => a.id.localeCompare(b.id));
+  const [choice, setChoice] = useState(s.station ?? "");
   return (
     <>
-      <select className="fld w-full" value={s.station ?? ""} onChange={(e) => {
-        const p = ids.find((x) => x.id === e.target.value);
-        setState({ station: p?.id ?? null, ...(p && { airport: p.airport }) });
-      }}>
-        <option value="">Beobachter</option>
+      <select className="fld w-full" value={choice} onChange={(e) => setChoice(e.target.value)}>
+        <option value="">Station wählen …</option>
         {ids.map((p) => <option key={p.id} value={p.id}>{p.id} — {p.holder ?? "frei"}</option>)}
       </select>
+      <div className="mt-1 flex gap-1">
+        <button className="btn" disabled={!choice || choice === s.station} onClick={() => login(choice)}>EINLOGGEN</button>
+        <button className="btn" disabled={!s.station} onClick={() => { setChoice(""); login(null); }}>AUSLOGGEN</button>
+      </div>
       <p className="mt-1 text-gray-500">Nur deine Ansicht. Es wird nicht geprüft, ob du die Station im Spiel hältst.</p>
     </>
   );
@@ -24,14 +27,14 @@ const LABELS: Partial<Record<keyof S, string>> = {
   background: "Hintergrund", aircraftColor: "Flugzeuge", selectedColor: "Auswahl", mapColor: "Karte", landColor: "Land", boundaryColor: "Sektorgrenzen", runwayColor: "Runways", routeColor: "Route", warningColor: "Warnung", criticalColor: "Kritisch",
   tagSize: "Callsign-Größe", symbolSize: "Symbolgröße", vectorSec: "Heading-Vektor (s)", historyDots: "Trail-Punkte", ringNm: "Ringabstand (NM)", ringCount: "Anzahl Ringe",
   zoomStep: "Zoomschritt", updateSec: "Aktualisierung (s)", showFixes: "Waypoints", showFixNames: "Waypoint-Namen immer", showNavaids: "Navaids", showAirports: "Flughäfen",
-  showRunways: "Runways", showSectors: "Eigene Linien", showCoast: "Küsten", showBoundaries: "Sektorgrenzen", showGroundMap: "Bodenlayout (Zoom)", allCenterlines: "Alle Anfluglinien", centerlineNm: "Anfluglinie (NM)", awdevPlans: "Flugpläne via AWDEV", showRings: "Range Rings", showTags: "Labels", showGround: "Bodenverkehr",
+  showRunways: "Runways", showSectors: "Eigene Linien", showCoast: "Küsten", showBoundaries: "Sektorgrenzen", showGroundMap: "Bodenlayout (Zoom)", allCenterlines: "Alle Bahnen der Station", finalNm: "Anfluglinie (NM)", awdevPlans: "Flugpläne via AWDEV", showRings: "Range Rings", showTags: "Labels", showGround: "Bodenverkehr",
   conflicts: "Konflikterkennung", sound: "Warntöne", conflictNm: "Min. lateral (NM)", conflictFt: "Min. vertikal (ft)", conflictLookSec: "Vorausschau (s)", conflictFloorFt: "Ignorieren unter (ft)",
-  stripCompact: "Kompakte Strips", keySearch: "Taste: Kommandozeile", keyMeasure: "Taste: Messen", keyRings: "Taste: Ringe", keyFixes: "Taste: Waypoints",
-  keyTags: "Taste: Labels", keyList: "Taste: Flight List", keyStrips: "Taste: Strips", keyCenter: "Taste: Zentrieren", keyStation: "Taste: Station", keySequence: "Taste: Sequenz",
+  keySearch: "Taste: Kommandozeile", keyMeasure: "Taste: Messen", keyRings: "Taste: Ringe", keyFixes: "Taste: Waypoints",
+  keyTags: "Taste: Labels", keyList: "Taste: Flight List", keyStrips: "Taste: Strips", keyCenter: "Taste: Zentrieren", keyStation: "Taste: Station", keySequence: "Taste: Sequenz", keyAssume: "Taste: Assume",
 };
 const LIMITS: Partial<Record<keyof S, [number, number, number]>> = {
   tagSize: [8, 20, 1], symbolSize: [4, 20, 1], vectorSec: [0, 300, 15], historyDots: [0, 39, 1], ringNm: [1, 50, 1], ringCount: [1, 10, 1],
-  zoomStep: [1.05, 2, 0.05], updateSec: [1, 10, 1], conflictNm: [0.5, 10, 0.5], conflictFt: [100, 3000, 100], conflictLookSec: [0, 180, 15], conflictFloorFt: [0, 5000, 100], centerlineNm: [3, 25, 1],
+  zoomStep: [1.05, 2, 0.05], updateSec: [1, 10, 1], conflictNm: [0.5, 10, 0.5], conflictFt: [100, 3000, 100], conflictLookSec: [0, 180, 15], conflictFloorFt: [0, 5000, 100], finalNm: [2, 15, 1],
 };
 
 export function Settings() {
@@ -74,7 +77,7 @@ export function Help() {
     <pre className="whitespace-pre-wrap">{`Maus: ziehen = Karte · Rad = Zoom · Klick = Flugzeug wählen · Label ziehen
       rechte Taste ziehen = messen
 Tasten: ${k.keySearch} Kommando · ${k.keyMeasure} Messen · ${k.keyRings} Ringe · ${k.keyFixes} Waypoints · ${k.keyTags} Labels
-        ${k.keyList} Flight List · ${k.keyStrips} Strips · ${k.keyStation} Station · ${k.keySequence} Sequenz · ${k.keyCenter} zentrieren · +/- Zoom · Esc abwählen
+        ${k.keyList} Flight List · ${k.keyStrips} Strips · ${k.keyStation} Station · ${k.keySequence} Sequenz · ${k.keyCenter} zentrieren · ${k.keyAssume} Assume (oder Doppelklick) · +/- Zoom · Esc abwählen
 Kommandos: .find CALLSIGN   .center ICAO|FIX   .rings NM   .vector SEK   .apt ICAO
 
 Presets oben: GND / TWR / APP / CTR zoomen auf den gewählten Flughafen

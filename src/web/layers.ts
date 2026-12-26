@@ -1,4 +1,5 @@
 import type { State } from "./store.ts";
+import { stationAirports } from "../shared/station.ts";
 
 /** Kartenebenen aus public/data (erzeugt von tools/build-map.py). Koordinaten in Studs. */
 interface SvgPath { m: [number, number, number, number, number, number]; d: string; path?: Path2D }
@@ -82,6 +83,7 @@ export function drawRunways(ctx: CanvasRenderingContext2D, t: Screen, s: State) 
   const c = s.settings;
   if (!c.showRunways || t.scale < 0.012) return;
   const done = new Set<Runway>();
+  const mine = stationAirports(s.station);
   ctx.font = `${c.tagSize}px Consolas, monospace`;
   for (const r of runways) {
     const o = opposite(r, runways);
@@ -98,13 +100,15 @@ export function drawRunways(ctx: CanvasRenderingContext2D, t: Screen, s: State) 
       const rad = (r.hdg * Math.PI) / 180;
       ctx.fillText(r.id, t.x(r.x) - Math.sin(rad) * 18 - 8, t.y(r.y) + Math.cos(rad) * 18 + 4);
     }
-    // Verlängerte Anfluglinie mit Marke je NM.
-    if (!(active || (c.allCenterlines && r.airport === s.airport))) continue;
+    // Anfluglinien nur für die eingeloggte Station: die aktiven Bahnen laut ATIS, ohne Angabe alle.
+    if (!mine.includes(r.airport)) continue;
+    const inUse = atis ? activeRunways(atis.content) : [];
+    if (!c.allCenterlines && inUse.length && !active) continue;
     const rad = (r.hdg * Math.PI) / 180, dx = -Math.sin(rad), dy = Math.cos(rad), nm = 3307.14286;
-    ctx.strokeStyle = active ? "#3f7f55" : "#3a4a52"; ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(t.x(r.x), t.y(r.y)); ctx.lineTo(t.x(r.x + dx * nm * c.centerlineNm), t.y(r.y + dy * nm * c.centerlineNm));
-    for (let i = 1; i <= c.centerlineNm; i++) {
-      const px = r.x + dx * nm * i, py = r.y + dy * nm * i, half = (i % 5 ? 0.1 : 0.25) * nm;
+    ctx.strokeStyle = active ? "#46d37a" : "#4d6472"; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(t.x(r.x), t.y(r.y)); ctx.lineTo(t.x(r.x + dx * nm * c.finalNm), t.y(r.y + dy * nm * c.finalNm));
+    for (let i = 1; i <= c.finalNm; i++) {
+      const px = r.x + dx * nm * i, py = r.y + dy * nm * i, half = 0.12 * nm;
       ctx.moveTo(t.x(px - dy * half), t.y(py + dx * half)); ctx.lineTo(t.x(px + dy * half), t.y(py - dx * half));
     }
     ctx.stroke();

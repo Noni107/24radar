@@ -2,9 +2,10 @@ import { useSyncExternalStore } from "react";
 import type { Aircraft, Atis, FlightPlan, GameServer, Position, Strip, StripBay } from "../shared/types.ts";
 import { findConflicts, planFor, type Conflict } from "../shared/geo.ts";
 import { parseAircraft, parseAtis, parsePlans, parsePositions } from "./parse.ts";
+import { shownCallsign } from "../shared/station.ts";
 import { DEFAULT_SETTINGS, type Settings } from "./settings.ts";
 
-export type Win = "list" | "sequence" | "strips" | "controllers" | "log" | "flight" | "airport" | "tools" | "settings" | "station" | "help";
+export type Win = "atis" | "list" | "sequence" | "strips" | "controllers" | "log" | "flight" | "airport" | "tools" | "settings" | "station" | "help";
 export const AWDEV_URL = "https://ws.awdevsoftware.org/fpls";
 
 export interface State {
@@ -24,6 +25,7 @@ export interface State {
   conflicts: Conflict[];
   selected: string | null;
   station: string | null;
+  assumed: string[];
   airport: string;
   windows: Partial<Record<Win, boolean>>;
   settings: Settings;
@@ -41,8 +43,8 @@ function save(key: string, value: unknown) {
 
 let state: State = {
   server: "main", aircraft: [], at: null, error: null, vs: {}, plans: [], plansState: "", manual: load("manual", {}), history: {}, positions: [], atis: [],
-  strips: load("strips", []), log: [], conflicts: [], selected: null, station: null, airport: "IRFD",
-  windows: { list: true, controllers: true }, settings: { ...DEFAULT_SETTINGS, ...load<Partial<Settings>>("settings", {}) }, measuring: false, focus: null,
+  strips: load("strips", []), log: [], conflicts: [], selected: null, station: load("station", null), assumed: load("assumed", []), airport: load<string | null>("station", null)?.split("_")[0] ?? "IRFD",
+  windows: load("station", null) ? { atis: true, strips: true } : { station: true, list: true }, settings: { ...DEFAULT_SETTINGS, ...load<Partial<Settings>>("settings", {}) }, measuring: false, focus: null,
 };
 const subs = new Set<() => void>();
 export const getState = () => state;
@@ -65,6 +67,24 @@ export const planOf = (s: State, callsign: string): FlightPlan | undefined => {
   const manual = s.manual[callsign];
   return manual && manual.robloxName === a.playerName ? manual : planFor(a, s.plans);
 };
+
+export const nameOf = (s: State, callsign: string) => shownCallsign(callsign, planOf(s, callsign));
+
+export function toggleAssume(callsign: string) {
+  const on = state.assumed.includes(callsign);
+  const assumed = on ? state.assumed.filter((c) => c !== callsign) : [...state.assumed, callsign].slice(-100);
+  save("assumed", assumed);
+  setState({ assumed });
+}
+
+export function login(station: string | null) {
+  save("station", station);
+  setState({
+    station,
+    ...(station && { airport: station.split("_")[0] }),
+    windows: { ...state.windows, station: false, atis: !!station, strips: !!station },
+  });
+}
 
 export function setManualPlan(a: Aircraft, patch: Partial<FlightPlan>) {
   const base = planOf(state, a.callsign) ?? {
@@ -130,7 +150,7 @@ function applyAircraft(aircraft: Aircraft[], at: number) {
   if (s.sound && conflicts.some((c) => c.level === "critical" && !known.has(c.a + c.b))) beep();
   const emergency = aircraft.filter((a) => a.isEmergencyOccuring && !state.aircraft.find((o) => o.callsign === a.callsign)?.isEmergencyOccuring);
   setState({ aircraft, at, vs, history, conflicts, error: null });
-  for (const a of emergency) { system(`NOTFALL: ${a.callsign}`); if (s.sound) beep(); }
+  for (const a of emergency) { system(`NOTFALL: ${nameOf(state, a.callsign)}`); if (s.sound) beep(); }
 }
 
 async function json(url: string) {

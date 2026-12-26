@@ -3,7 +3,9 @@ import { airportData } from "../shared/navdata/AirportData.ts";
 import { airportPositions } from "../shared/navdata/Fixes.ts";
 import { bearing, distanceNm, lookupPoint, resolveRoute, secondsToFly } from "../shared/geo.ts";
 import { STRIP_BAYS, type Aircraft, type Strip, type StripBay } from "../shared/types.ts";
-import { centerOn, getState, planOf, removeStrip, saveStrip, select, setManualPlan, setState, toggle, useStore, type State } from "./store.ts";
+import { concernsStation, stationAirports } from "../shared/station.ts";
+import { activeRunways } from "./layers.ts";
+import { centerOn, getState, nameOf, toggleAssume, planOf, saveStrip, select, setManualPlan, setState, toggle, useStore, type State } from "./store.ts";
 
 const NA = "n/v";
 const fl = (ft: number) => String(Math.round(ft / 100)).padStart(3, "0");
@@ -17,9 +19,9 @@ export function FlightList() {
   const rows = s.aircraft
     .map((a) => {
       const p = planOf(s, a.callsign);
-      return { a, callsign: a.callsign, type: a.aircraftType, dep: p?.departing ?? "", dest: p?.arriving ?? "", alt: a.altitude, gs: a.groundSpeed };
+      return { a, callsign: nameOf(s, a.callsign), type: a.aircraftType, dep: p?.departing ?? "", dest: p?.arriving ?? "", alt: a.altitude, gs: a.groundSpeed };
     })
-    .filter((r) => `${r.callsign} ${r.type} ${r.dep} ${r.dest} ${r.a.playerName}`.toLowerCase().includes(filter.toLowerCase()))
+    .filter((r) => `${r.callsign} ${r.a.callsign} ${r.type} ${r.dep} ${r.dest}`.toLowerCase().includes(filter.toLowerCase()))
     .sort((x, y) => {
       const k = sort as "callsign" | "alt";
       return typeof x[k] === "number" ? (y[k] as number) - (x[k] as number) : String(x[k]).localeCompare(String(y[k]));
@@ -27,13 +29,14 @@ export function FlightList() {
   const head = (k: string, label: string) => <th className="cursor-pointer" onClick={() => setSort(k)}>{label}{sort === k ? " ▾" : ""}</th>;
   return (
     <>
-      <input className="fld mb-1 w-full" placeholder="Filter (Callsign, Typ, ICAO, Pilot)" value={filter} onChange={(e) => setFilter(e.target.value)} />
+      <input className="fld mb-1 w-full" placeholder="Filter (Callsign, Typ, ICAO)" value={filter} onChange={(e) => setFilter(e.target.value)} />
       <table className="list">
-        <thead><tr>{head("callsign", "CALLSIGN")}{head("type", "TYP")}{head("dep", "ADEP")}{head("dest", "ADES")}{head("alt", "ALT")}{head("gs", "GS")}<th>HDG</th><th title="Aus Höhenänderung berechnet">VS*</th><th>SQ†</th></tr></thead>
+        <thead><tr><th title="Übernehmen">ASM</th>{head("callsign", "CALLSIGN")}{head("type", "TYP")}{head("dep", "ADEP")}{head("dest", "ADES")}{head("alt", "ALT")}{head("gs", "GS")}<th>HDG</th><th title="Aus Höhenänderung berechnet">VS*</th><th>SQ†</th></tr></thead>
         <tbody>
           {rows.map(({ a, dep, dest }) => (
             <tr key={a.callsign} className={s.selected === a.callsign ? "sel" : ""} onClick={() => select(a.callsign)} onDoubleClick={() => centerOn(a.position)}>
-              <td className={a.isEmergencyOccuring ? "text-red-500" : ""}>{a.callsign}</td><td>{a.aircraftType}</td><td>{dep || NA}</td><td>{dest || NA}</td>
+              <td><AssumeButton id={a.callsign} small /></td>
+              <td className={a.isEmergencyOccuring ? "text-red-500" : ""}>{nameOf(s, a.callsign)}</td><td>{a.aircraftType}</td><td>{dep || NA}</td><td>{dest || NA}</td>
               <td>{fl(a.altitude)}</td><td>{Math.round(a.groundSpeed)}</td><td>{hdg(a.heading)}</td><td>{s.vs[a.callsign] ?? "–"}</td><td>{stripOf(s, a.callsign)?.squawk || NA}</td>
             </tr>
           ))}
@@ -42,6 +45,15 @@ export function FlightList() {
       {!rows.length && <p>{s.at ? "Keine Flugzeuge." : "Warte auf 24data …"}</p>}
       <p className="mt-1 text-gray-500">* berechnet · † manuell vergeben (nicht in der API) · ALT in Hunderten ft</p>
     </>
+  );
+}
+
+function AssumeButton({ id, small }: { id: string; small?: boolean }) {
+  const on = useStore().assumed.includes(id);
+  return (
+    <button className={`btn ${on ? "on" : ""}`} onClick={(e) => { e.stopPropagation(); toggleAssume(id); }}>
+      {small ? (on ? "✓" : "+") : on ? "UNASSUME" : "ASSUME"}
+    </button>
   );
 }
 
@@ -66,7 +78,7 @@ export function FlightData() {
   const nm = dest ? distanceNm(a.position, dest) : null;
   const eta = nm !== null ? secondsToFly(nm, a.groundSpeed) : null;
   const rows: [string, string][] = [
-    ["Typ", a.aircraftType], ["Pilot", a.playerName], ["Regeln", p?.flightrules ?? NA],
+    ["Typ", a.aircraftType], ["Regeln", p?.flightrules ?? NA],
     ["ADEP → ADES", p ? `${p.departing} → ${p.arriving}` : NA], ["Plan-FL", p?.flightlevel ?? NA], ["Route", p?.route ?? NA],
     ["Höhe", `${Math.round(a.altitude)} ft`], ["VS (ber.)", s.vs[a.callsign] !== undefined ? `${s.vs[a.callsign]} ft/min` : NA],
     ["IAS / GS", `${Math.round(a.speed)} / ${Math.round(a.groundSpeed)} kt`], ["Heading", `${hdg(a.heading)}°`], ["Wind", a.wind || NA],
@@ -76,10 +88,12 @@ export function FlightData() {
   ];
   return (
     <>
-      <div className="mb-1 flex justify-between text-sm text-white"><b>{a.callsign}</b><button className="btn" onClick={() => centerOn(a.position)}>Zentrieren</button></div>
-      {rows.map(([k, v]) => <div key={k} className="flex gap-1"><span className="w-20 shrink-0 text-gray-400">{k}</span><span className="break-all">{v}</span></div>)}
+      <div className="mb-1 flex justify-between text-sm text-white"><b>{nameOf(s, a.callsign)}</b><AssumeButton id={a.callsign} /><button className="btn" onClick={() => centerOn(a.position)}>Zentrieren</button></div>
+      {(s.assumed.includes(a.callsign) ? rows : rows.filter(([k]) => ["Typ", "ADEP → ADES", "Höhe", "IAS / GS"].includes(k))).map(([k, v]) => <div key={k} className="flex gap-1"><span className="w-20 shrink-0 text-gray-400">{k}</span><span className="break-all">{v}</span></div>)}
+      {!s.assumed.includes(a.callsign) ? <p className="mt-2 text-gray-500">ASSUME zeigt alle Daten und Eingabefelder.</p> : <>
       {!!route?.unresolved.length && <div className="text-yellow-400">Nicht darstellbar: {route.unresolved.join(" ")}</div>}
       <div className="mt-2 border-t border-gray-700 pt-1 text-gray-400">Flugplan von Hand (ersetzt den gemeldeten)</div>
+      <Field label="Callsign" value={nameOf(s, a.callsign)} max={24} onSave={(v) => setManualPlan(a, { callsign: v })} />
       <Field label="ADEP" value={p?.departing ?? ""} max={4} onSave={(v) => setManualPlan(a, { departing: v })} />
       <Field label="ADES" value={p?.arriving ?? ""} max={4} onSave={(v) => setManualPlan(a, { arriving: v })} />
       <Field label="Route" value={p?.route ?? ""} max={200} onSave={(v) => setManualPlan(a, { route: v })} />
@@ -90,30 +104,34 @@ export function FlightData() {
       <Field label="SID/STAR" value={st?.procedure ?? ""} max={20} onSave={(v) => saveStrip(a.callsign, { procedure: v })} />
       <Field label="Notiz" value={st?.note ?? ""} max={200} onSave={(v) => saveStrip(a.callsign, { note: v })} />
       {!st && <button className="btn mt-1" onClick={() => saveStrip(a.callsign, {})}>Strip anlegen</button>}
+      </>}
     </>
   );
 }
 
+/** Strips nur für die eingeloggte Station: Ab-/Anflüge ihrer Plätze und übernommene Flugzeuge. */
 export function Strips() {
   const s = useStore();
   const [sort, setSort] = useState<"manual" | "callsign" | "dest" | "alt">("manual");
-  const airport = s.station?.split("_")[0] ?? s.airport;
+  const mine = stationAirports(s.station);
+  if (!s.station) return <p>Erst in eine Station einloggen (Knopf STATION).</p>;
 
-  // Gespeicherte Strips + automatische Vorschläge aus Flugplänen dieses Flughafens.
   const items = new Map<string, { callsign: string; bay: StripBay; order: number; strip?: Strip; a?: Aircraft }>();
-  for (const st of s.strips) items.set(st.callsign, { callsign: st.callsign, bay: st.bay, order: st.order, strip: st });
+  for (const st of s.strips) {
+    const a = s.aircraft.find((x) => x.callsign === st.callsign);
+    if (a && (s.assumed.includes(st.callsign) || concernsStation(mine, planOf(s, st.callsign))))
+      items.set(st.callsign, { callsign: st.callsign, bay: st.bay, order: st.order, strip: st, a });
+  }
   for (const a of s.aircraft) {
-    const known = items.get(a.callsign);
-    if (known) known.a = a;
-    else {
-      const p = planOf(s, a.callsign);
-      if (p?.departing === airport) items.set(a.callsign, { callsign: a.callsign, bay: "PENDING", order: 0, a });
-      else if (p?.arriving === airport) items.set(a.callsign, { callsign: a.callsign, bay: "ARRIVAL", order: 0, a });
-    }
+    if (items.has(a.callsign)) continue;
+    const p = planOf(s, a.callsign);
+    const departing = !!p && mine.includes(p.departing);
+    if (departing || concernsStation(mine, p) || s.assumed.includes(a.callsign))
+      items.set(a.callsign, { callsign: a.callsign, bay: departing ? "PENDING" : "ARRIVAL", order: 0, a });
   }
   const dest = (c: string) => planOf(s, c)?.arriving ?? "~";
   const sorted = [...items.values()].sort((x, y) =>
-    sort === "callsign" ? x.callsign.localeCompare(y.callsign) : sort === "dest" ? dest(x.callsign).localeCompare(dest(y.callsign))
+    sort === "callsign" ? nameOf(s, x.callsign).localeCompare(nameOf(s, y.callsign)) : sort === "dest" ? dest(x.callsign).localeCompare(dest(y.callsign))
     : sort === "alt" ? (y.a?.altitude ?? -1) - (x.a?.altitude ?? -1) : x.order - y.order);
 
   const drop = (e: React.DragEvent, bay: StripBay, order: number) => {
@@ -123,18 +141,15 @@ export function Strips() {
   };
   const card = (it: (typeof sorted)[number]) => {
     const p = planOf(s, it.callsign), st = it.strip;
+    const given = [st?.squawk && `SQ ${st.squawk}`, st?.clearedFl && `CFL ${st.clearedFl}`, st?.runway && `RW ${st.runway}`, st?.procedure, st?.note].filter(Boolean).join(" ");
     return (
-      <div key={it.callsign} draggable className={`strip ${p?.departing === airport ? "dep" : p?.arriving === airport ? "arr" : ""} ${s.selected === it.callsign ? "sel" : ""}`}
+      <div key={it.callsign} draggable className={`strip ${p && mine.includes(p.departing) ? "dep" : "arr"} ${s.selected === it.callsign ? "sel" : ""}`}
         onClick={() => select(it.callsign)} onDragStart={(e) => e.dataTransfer.setData("text/plain", it.callsign)}
         onDragOver={(e) => e.preventDefault()} onDrop={(e) => drop(e, it.bay, it.order - 1)}>
-        <div className="flex justify-between gap-2"><b className="text-white">{it.callsign}</b>
-          <span className={it.a?.isEmergencyOccuring ? "text-red-500" : "text-gray-400"}>{!it.a ? "OFFLINE" : it.a.isEmergencyOccuring ? "EMG" : it.a.isOnGround ? "GND" : "AIR"}</span></div>
-        {!s.settings.stripCompact && <>
-          <div>{p ? `${p.aircraft} ${p.departing}→${p.arriving} F${p.flightlevel}` : it.a?.aircraftType ?? NA}</div>
-          <div className="text-gray-400">SQ {st?.squawk || "----"} CFL {st?.clearedFl || "---"} RW {st?.runway || "--"} {st?.procedure}</div>
-          {st?.note && <div className="text-yellow-300">{st.note}</div>}
-        </>}
-        {st && <button className="text-gray-500" onClick={(e) => { e.stopPropagation(); removeStrip(it.callsign); }}>entfernen</button>}
+        <div className="flex justify-between gap-1"><b className={s.assumed.includes(it.callsign) ? "text-green-400" : "text-white"}>{nameOf(s, it.callsign)}</b>
+          <span className={it.a?.isEmergencyOccuring ? "text-red-500" : "text-gray-400"}>{it.a?.isEmergencyOccuring ? "EMG" : it.a?.isOnGround ? "GND" : "AIR"}</span></div>
+        <div className="truncate text-gray-300">{p ? `${p.departing}→${p.arriving} F${p.flightlevel}` : it.a?.aircraftType ?? NA}</div>
+        {given && <div className="truncate text-yellow-300" title={given}>{given}</div>}
       </div>
     );
   };
@@ -143,7 +158,7 @@ export function Strips() {
       <div className="mb-1 flex items-center gap-2">
         <span>Sortierung</span>
         <select className="fld" value={sort} onChange={(e) => setSort(e.target.value as typeof sort)}><option value="manual">manuell</option><option value="callsign">Callsign</option><option value="dest">Ziel</option><option value="alt">Höhe</option></select>
-        <span className="text-gray-500">{s.station ?? `Vorschläge für ${airport}`}</span>
+        <span className="text-gray-500">{s.station} · {mine.join(" ")}</span>
       </div>
       <div className="flex min-h-0 flex-1 gap-1 overflow-x-auto">
         {STRIP_BAYS.map((bay) => {
@@ -157,6 +172,26 @@ export function Strips() {
         })}
       </div>
     </div>
+  );
+}
+
+/** Aktuelle ATIS der eingeloggten Station. */
+export function StationAtis() {
+  const s = useStore();
+  if (!s.station) return <p>Nicht eingeloggt.</p>;
+  const airport = s.station.split("_")[0];
+  const atis = s.atis.find((a) => a.airport === airport);
+  if (!atis) return <p className="text-gray-400">Keine ATIS für {airport} verfügbar.</p>;
+  const dep = atis.content.match(/DEP RWY ([0-9LCR/ ]+?)(?= ARR|\n|$)/)?.[1];
+  return (
+    <>
+      <div className="mb-1 flex gap-3 text-sm">
+        <b className="text-white">{airport} INFO {atis.letter}</b>
+        <span className="text-sky-400">DEP {dep ?? NA}</span>
+        <span className="text-amber-400">ARR {activeRunways(atis.content).join("/") || NA}</span>
+      </div>
+      <pre className="whitespace-pre-wrap text-green-300">{atis.content}</pre>
+    </>
   );
 }
 
@@ -209,7 +244,7 @@ export function Airport() {
       {atis ? <pre className="mt-1 whitespace-pre-wrap text-green-300">{atis.content}</pre> : <div className="text-gray-500">Keine ATIS verfügbar.</div>}
       {(["departing", "arriving"] as const).map((k) => (
         <div key={k} className="mt-1"><span className="text-gray-400">{k === "departing" ? "Abflüge" : "Ankünfte"}:</span>{" "}
-          {flights(k).map((a) => <button key={a.callsign} className="mr-2 underline" onClick={() => select(a.callsign)}>{a.callsign}</button>)}
+          {flights(k).map((a) => <button key={a.callsign} className="mr-2 underline" onClick={() => select(a.callsign)}>{nameOf(s, a.callsign)}</button>)}
           {!flights(k).length && "–"}</div>
       ))}
     </>
@@ -242,7 +277,7 @@ export function Sequence() {
           <thead><tr><th>{key === "arriving" ? "ANKUNFT" : "ABFLUG"}</th><th>NM</th><th>ALT</th><th>GS</th><th>{key === "arriving" ? "ETA" : ""}</th></tr></thead>
           <tbody>{rows(key).map(({ a, nm }) => {
             const t = key === "arriving" && !a.isOnGround ? secondsToFly(nm, a.groundSpeed) : null;
-            return <tr key={a.callsign} className={s.selected === a.callsign ? "sel" : ""} onClick={() => select(a.callsign)}><td>{a.callsign}</td><td>{nm.toFixed(1)}</td><td>{fl(a.altitude)}</td><td>{Math.round(a.groundSpeed)}</td><td>{t ? `~${Math.ceil(t / 60)} min` : ""}</td></tr>;
+            return <tr key={a.callsign} className={s.selected === a.callsign ? "sel" : ""} onClick={() => select(a.callsign)}><td>{nameOf(s, a.callsign)}</td><td>{nm.toFixed(1)}</td><td>{fl(a.altitude)}</td><td>{Math.round(a.groundSpeed)}</td><td>{t ? `~${Math.ceil(t / 60)} min` : ""}</td></tr>;
           })}</tbody>
         </table>
       ))}
@@ -256,7 +291,7 @@ export function Tools() {
   const [from, setFrom] = useState("IRFD");
   const [to, setTo] = useState("ITKO");
   const [gs, setGs] = useState("300");
-  const find = (id: string) => s.aircraft.find((a) => a.callsign.toLowerCase() === id.toLowerCase())?.position ?? lookupPoint(id);
+  const find = (id: string) => s.aircraft.find((a) => [a.callsign, nameOf(s, a.callsign)].some((c) => c.toLowerCase() === id.toLowerCase()))?.position ?? lookupPoint(id);
   const a = find(from.trim()), b = find(to.trim());
   const nm = a && b ? distanceNm(a, b) : null;
   const t = nm !== null ? secondsToFly(nm, Number(gs)) : null;
@@ -272,7 +307,7 @@ export function Tools() {
       <p className="mt-2 text-gray-400">Konflikte ({s.conflicts.length}) – unterstützende Simulation, KEIN zertifiziertes Warnsystem</p>
       {s.conflicts.map((c) => (
         <div key={c.a + c.b} className={`cursor-pointer ${c.level === "critical" ? "text-red-500" : "text-yellow-300"}`} onClick={() => select(c.a)}>
-          {c.a} ↔ {c.b}: {c.horizontalNm.toFixed(1)} NM / {Math.round(c.verticalFt)} ft{c.inSeconds ? ` in ${c.inSeconds}s` : " JETZT"}
+          {nameOf(s, c.a)} ↔ {nameOf(s, c.b)}: {c.horizontalNm.toFixed(1)} NM / {Math.round(c.verticalFt)} ft{c.inSeconds ? ` in ${c.inSeconds}s` : " JETZT"}
         </div>
       ))}
     </>

@@ -16,6 +16,6 @@ table.list th { text-align: left; color: #8b948b; font-weight: normal; border-bo
 table.list td { padding: 0 6px 0 0; }
 table.list tr.sel { background: #24402c; }
 table.list tbody tr { cursor: pointer; }
-.strip { border: 1px solid #5b6262; background: #1b2222; margin-bottom: 3px; padding: 2px 4px; cursor: grab; }
+.strip { border: 1px solid #5b6262; background: #1b2222; margin-bottom: 2px; padding: 0 3px; cursor: grab; line-height: 1.25; }
 .strip.dep { border-left: 4px solid #5aa9ff; } .strip.arr { border-left: 4px solid #e0c04a; }
 .strip.sel { outline: 1px solid #fff; }

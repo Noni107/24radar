@@ -1,7 +1,8 @@
 import { useEffect, useRef } from "react";
 import { airportPositions, fixes } from "../shared/navdata/Fixes.ts";
 import { STUDS_PER_NM, bearing, distanceNm, project, resolveRoute, type Point } from "../shared/geo.ts";
-import { getState, planOf, select, setState, subscribe } from "./store.ts";
+import { getState, nameOf, planOf, select, setState, subscribe, toggleAssume } from "./store.ts";
+import { stationAirports } from "../shared/station.ts";
 import { drawBase, drawRunways, maps } from "./layers.ts";
 
 export interface SectorLine { name?: string; color?: string; closed?: boolean; points: [number, number][] }
@@ -122,40 +123,81 @@ export function Scope() {
       }
 
       tags = [];
-      for (const a of s.aircraft) {
+      const mine = stationAirports(s.station);
+      // Ausgewählte und übernommene Boxen zuletzt zeichnen, damit sie oben liegen.
+      const rank = (id: string) => (id === s.selected ? 2 : s.assumed.includes(id) ? 1 : 0);
+      for (const a of [...s.aircraft].sort((x, y) => rank(x.callsign) - rank(y.callsign))) {
         if (a.isOnGround && !c.showGround) continue;
         const x = sx(a.position.x), y = sy(a.position.y);
         if (x < -100 || y < -100 || x > W() + 100 || y > H() + 100) continue;
         const lv = level.get(a.callsign);
-        const color = a.isEmergencyOccuring || lv === "critical" ? c.criticalColor : lv === "warning" ? c.warningColor
-          : a.callsign === s.selected ? c.selectedColor : a.isOnGround ? "#8f9a8f" : c.aircraftColor;
-        ctx.strokeStyle = ctx.fillStyle = color;
+        const p = planOf(s, a.callsign);
+        const assumed = s.assumed.includes(a.callsign);
+        const alarm = a.isEmergencyOccuring || lv === "critical" ? c.criticalColor : lv === "warning" ? c.warningColor : null;
+        // Farbe: Alarm > übernommen > Abflug/Ankunft der Station > sonstige.
+        const accent = alarm ?? (assumed ? c.aircraftColor : p && mine.includes(p.departing) ? "#5ab0ff"
+          : p && mine.includes(p.arriving) ? "#ffb74a" : "#8fa3ad");
+        ctx.strokeStyle = ctx.fillStyle = accent;
         const h = (s.history[a.callsign] ?? []).slice(-c.historyDots - 1, -1);
         h.forEach(([hx, hy], i) => { ctx.globalAlpha = 0.25 + (0.55 * (i + 1)) / h.length; ctx.fillRect(sx(hx) - 1, sy(hy) - 1, 2, 2); });
         ctx.globalAlpha = 1;
         const r = c.symbolSize / 2;
-        ctx.beginPath(); ctx.moveTo(x, y - r); ctx.lineTo(x + r, y); ctx.lineTo(x, y + r); ctx.lineTo(x - r, y); ctx.closePath(); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(x, y - r); ctx.lineTo(x + r, y); ctx.lineTo(x, y + r); ctx.lineTo(x - r, y); ctx.closePath();
+        if (assumed) ctx.fill();
+        ctx.stroke();
         if (c.vectorSec) line([a.position, project(a.position, a.heading, a.groundSpeed, c.vectorSec)]);
         if (lv) circle(x, y, (c.conflictNm / 2) * STUDS_PER_NM * view.scale);
         if (!c.showTags) continue;
-        const off = tagOffset.get(a.callsign) ?? { x: 18, y: -26 };
-        const p = planOf(s, a.callsign);
         // Bodenlabels erst beim Heranzoomen, sonst überdecken sie den Flughafen.
-        if (a.isOnGround && view.scale < 0.04 && a.callsign !== s.selected) continue;
+        if (a.isOnGround && view.scale < 0.04 && a.callsign !== s.selected && !assumed) continue;
+
         const vs = s.vs[a.callsign] ?? 0;
-        const rows = [
-          a.callsign + (a.isEmergencyOccuring ? "  EMG" : ""),
-          `${String(Math.round(a.altitude / 100)).padStart(3, "0")}${vs > 200 ? "↑" : vs < -200 ? "↓" : " "} ${Math.round(a.groundSpeed)}`,
-        ];
-        if (a.callsign === s.selected) rows.push(`${a.aircraftType} ${p?.arriving ?? ""}`);
-        const w = Math.max(...rows.map((t) => ctx.measureText(t).width)), lh = c.tagSize + 1;
-        const tx = x + off.x, ty = y + off.y;
-        ctx.globalAlpha = 0.5;
-        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(tx + (off.x < 0 ? w : 0), ty + lh); ctx.stroke();
+        const arrow = vs > 200 ? " ↑" : vs < -200 ? " ↓" : "";
+        const alt = `FL${String(Math.round(a.altitude / 100)).padStart(3, "0")}${arrow}`;
+        const altColor = vs > 200 ? "#6fd3ff" : vs < -200 ? "#ffa861" : "#e8eef0";
+        type Cell = [string, string];
+        const rows: Cell[][] = [[[alt, altColor], [`${Math.round(a.groundSpeed)}kt`, "#b9f2a1"]]];
+        const open = assumed || a.callsign === s.selected;
+        if (open) {
+          const st = s.strips.find((z) => z.callsign === a.callsign);
+          rows.push([[`${String(Math.round(a.heading)).padStart(3, "0")}°`, "#d9b8ff"], [a.aircraftType, "#c4ced3"]]);
+          if (p?.departing || p?.arriving) rows.push([[p.departing || "????", "#5ab0ff"], ["→", "#8fa3ad"], [p.arriving || "????", "#ffb74a"]]);
+          const given: Cell[] = [];
+          if (st?.clearedFl) given.push([`CFL ${st.clearedFl}`, "#ffe36b"]);
+          if (st?.runway) given.push([`RW ${st.runway}`, "#6dff8f"]);
+          if (st?.squawk) given.push([`SQ ${st.squawk}`, "#ff9ad5"]);
+          if (given.length) rows.push(given);
+        }
+
+        const title = nameOf(s, a.callsign) + (a.isEmergencyOccuring ? "  EMG" : "");
+        const bold = `bold ${c.tagSize + 1}px Consolas, monospace`, plain = `${c.tagSize}px Consolas, monospace`;
+        const lh = c.tagSize + 3, gap = 6, pad = 5;
+        ctx.font = plain;
+        const widths = rows.map((row) => row.reduce((n, [t]) => n + ctx.measureText(t).width + gap, -gap));
+        ctx.font = bold;
+        const w = Math.ceil(Math.max(ctx.measureText(title).width, ...widths)) + pad * 2;
+        const height = (rows.length + 1) * lh + 4;
+        const off = tagOffset.get(a.callsign) ?? { x: 18, y: -34 };
+        const tx = Math.round(x + off.x), ty = Math.round(y + off.y);
+
+        ctx.strokeStyle = accent; ctx.globalAlpha = 0.6;
+        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(tx + (off.x < 0 ? w : 0), ty + lh / 2); ctx.stroke();
         ctx.globalAlpha = 1;
-        rows.forEach((t, i) => ctx.fillText(t, tx, ty + (i + 1) * lh - 2));
-        tags.push({ id: a.callsign, x: tx, y: ty, w, h: rows.length * lh });
+        ctx.fillStyle = "rgba(13,20,26,0.9)"; ctx.fillRect(tx, ty, w, height);
+        ctx.fillStyle = accent; ctx.fillRect(tx, ty, w, lh + 1);
+        ctx.lineWidth = a.callsign === s.selected ? 2 : 1;
+        ctx.strokeStyle = a.callsign === s.selected ? c.selectedColor : accent;
+        ctx.strokeRect(tx, ty, w, height);
+        ctx.lineWidth = 1;
+        ctx.fillStyle = "#06121a"; ctx.fillText(title, tx + pad, ty + lh - 3);
+        ctx.font = plain;
+        rows.forEach((row, i) => {
+          let cx = tx + pad;
+          for (const [t, color] of row) { ctx.fillStyle = color; ctx.fillText(t, cx, ty + (i + 2) * lh - 2); cx += ctx.measureText(t).width + gap; }
+        });
+        tags.push({ id: a.callsign, x: tx, y: ty, w, h: height });
       }
+      ctx.font = `${c.tagSize}px Consolas, monospace`;
 
       if (measure) {
         ctx.strokeStyle = ctx.fillStyle = "#fff";
@@ -205,7 +247,7 @@ export function Scope() {
       drag.moved = true;
       if (drag.kind === "measure") measure!.b = cursor.p;
       else if (drag.kind === "tag") {
-        const o = tagOffset.get(drag.id!) ?? { x: 18, y: -26 };
+        const o = tagOffset.get(drag.id!) ?? { x: 18, y: -34 };
         tagOffset.set(drag.id!, { x: o.x + dx, y: o.y + dy });
         drag.x = p.x; drag.y = p.y;
       } else { view.x -= dx / view.scale; view.y -= dy / view.scale; drag.x = p.x; drag.y = p.y; }
@@ -231,11 +273,13 @@ export function Scope() {
     };
     const key = (e: Event) => zoom((e as CustomEvent<number>).detail);
     const menu = (e: Event) => e.preventDefault();
+    const dbl = (e: MouseEvent) => { const h = hit(at(e)); if (h) toggleAssume(h.id); };
     canvas.addEventListener("pointerdown", down);
     canvas.addEventListener("pointermove", move);
     canvas.addEventListener("pointerup", up);
     canvas.addEventListener("wheel", wheel, { passive: false });
     canvas.addEventListener("contextmenu", menu);
+    canvas.addEventListener("dblclick", dbl);
     window.addEventListener("scope-zoom", key);
     const ro = new ResizeObserver(redraw);
     ro.observe(canvas);
@@ -245,7 +289,7 @@ export function Scope() {
       cancelAnimationFrame(frame); unsub(); ro.disconnect();
       canvas.removeEventListener("pointerdown", down); canvas.removeEventListener("pointermove", move);
       canvas.removeEventListener("pointerup", up); canvas.removeEventListener("wheel", wheel);
-      canvas.removeEventListener("contextmenu", menu); window.removeEventListener("scope-zoom", key);
+      canvas.removeEventListener("contextmenu", menu); canvas.removeEventListener("dblclick", dbl); window.removeEventListener("scope-zoom", key);
     };
   }, []);
 
