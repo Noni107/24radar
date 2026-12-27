@@ -3,7 +3,7 @@ import { getStore } from "@netlify/blobs";
 
 const ROOM = /^(main|event)-[A-Z]{4}$/;
 const BAYS = ["PENDING", "CLEARED", "TAXI", "DEPARTURE", "AIRBORNE", "ARRIVAL", "DONE"];
-const TEXT = { squawk: 4, clearedFl: 5, runway: 5, procedure: 20, note: 200 };
+const TEXT = { squawk: 4, clearedFl: 5, runway: 5, procedure: 20, note: 200, req: 4, reqAt: 16, stand: 8, climb: 8, clrd: 1, status: 4, owner: 12, handoff: 12, spd: 4, ctl: 1 };
 const TTL = 6 * 3600_000;
 
 /** Nimmt nur bekannte Felder in erlaubter Länge an. */
@@ -18,7 +18,7 @@ export function merge(strips, set, remove, now) {
   const all = new Map(strips.filter((s) => now - s.at < TTL).map((s) => [s.callsign, s]));
   for (const raw of set) { const s = clean(raw); if (s) all.set(s.callsign, { ...s, at: now }); }
   for (const c of remove) all.delete(c);
-  return [...all.values()].slice(-200);
+  return [...all.values()].slice(-500);
 }
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });

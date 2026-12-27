@@ -12,6 +12,27 @@ let map: { coast: SvgPath[]; boundaries: SvgPath[]; labels: { t: string; x: numb
 let runways: Runway[] = [];
 let ground: Record<string, Ground> = {};
 
+export const getRunways = () => runways;
+
+/** Startausschnitt der Split-Ansicht: Boden = Rollflächen, Anflug = Endanflug der aktiven Bahn. */
+export function frameFor(kind: "gnd" | "app", airport: string, atisText: string, w: number, h: number) {
+  const mine = runways.filter((r) => r.airport === airport);
+  if (kind === "gnd") {
+    const g = ground[airport];
+    const pts: [number, number][] = g ? [...g.pavements, ...g.taxiways].flatMap((s) => s.p) : [];
+    if (!pts.length) pts.push(...mine.map((r): [number, number] => [r.x, r.y]));
+    if (!pts.length) return null;
+    const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    return { x: (x0 + x1) / 2, y: (y0 + y1) / 2, scale: Math.min(w / (x1 - x0 + 800), h / (y1 - y0 + 800)) };
+  }
+  const active = activeRunways(atisText);
+  const r = mine.find((x) => active.includes(x.id)) ?? mine[0];
+  if (!r) return null;
+  const rad = (r.hdg * Math.PI) / 180, nm = 3307.14286;
+  return { x: r.x - Math.sin(rad) * 4 * nm, y: r.y + Math.cos(rad) * 4 * nm, scale: Math.min(w, h) / (10 * nm) };
+}
+
 export const maps = {
   async load() {
     const get = async (n: string) => (await fetch(`/data/${n}.json`)).json();
@@ -83,7 +104,7 @@ export function drawRunways(ctx: CanvasRenderingContext2D, t: Screen, s: State) 
   const c = s.settings;
   if (!c.showRunways || t.scale < 0.012) return;
   const done = new Set<Runway>();
-  const mine = stationAirports(s.station);
+  const mine = s.station ? stationAirports(s.station) : s.split ? [s.airport] : [];
   ctx.font = `${c.tagSize}px Consolas, monospace`;
   for (const r of runways) {
     const o = opposite(r, runways);

@@ -6,7 +6,7 @@ import { newSquawk, shownCallsign, stationAirports } from "../shared/station.ts"
 import { applyOps } from "../shared/strips.ts";
 import { DEFAULT_SETTINGS, type Settings } from "./settings.ts";
 
-export type Win = "atis" | "list" | "sequence" | "strips" | "controllers" | "log" | "flight" | "airport" | "tools" | "settings" | "station" | "help";
+export type Win = "ils" | "atis" | "list" | "sequence" | "strips" | "controllers" | "log" | "flight" | "airport" | "tools" | "settings" | "station" | "help";
 export const AWDEV_URL = "https://ws.awdevsoftware.org/fpls";
 
 export interface State {
@@ -27,6 +27,11 @@ export interface State {
   selected: string | null;
   station: string | null;
   assumed: string[];
+  split: boolean;
+  search: boolean;
+  seps: [string, string][];
+  sepFrom: string | null;
+  marked: string[];
   sync: "aus" | "ok" | "fehler";
   menu: { callsign: string; x: number; y: number } | null;
   airport: string;
@@ -46,7 +51,7 @@ function save(key: string, value: unknown) {
 
 let state: State = {
   server: "main", aircraft: [], at: null, error: null, vs: {}, plans: [], plansState: "", manual: load("manual", {}), history: {}, positions: [], atis: [],
-  strips: load("strips", []), log: [], conflicts: [], selected: null, sync: "aus", menu: null, station: load("station", null), assumed: load("assumed", []), airport: load<string | null>("station", null)?.split("_")[0] ?? "IRFD",
+  strips: load("strips", []), log: [], conflicts: [], selected: null, search: false, seps: [], sepFrom: null, marked: [], split: load("split", false), sync: "aus", menu: null, station: load("station", null), assumed: load("assumed", []), airport: load<string | null>("station", null)?.split("_")[0] ?? "IRFD",
   windows: load("station", null) ? { atis: true, strips: true } : { station: true, list: true }, settings: { ...DEFAULT_SETTINGS, ...load<Partial<Settings>>("settings", {}) }, measuring: false, focus: null,
 };
 const subs = new Set<() => void>();
@@ -57,6 +62,13 @@ export function setState(patch: Partial<State>) {
 }
 export const subscribe = (f: () => void) => (subs.add(f), () => void subs.delete(f));
 export const useStore = () => useSyncExternalStore(subscribe, getState);
+
+/** Split an: schwebende Fenster schließen, damit beide Ansichten frei sind. */
+export function toggleSplit() {
+  const split = !state.split;
+  save("split", split);
+  setState({ split, menu: null, windows: split ? {} : { atis: !!state.station, strips: !!state.station, list: !state.station } });
+}
 
 export const toggle = (w: Win, open?: boolean) => setState({ windows: { ...state.windows, [w]: open ?? !state.windows[w] } });
 export const select = (callsign: string | null) =>
@@ -73,12 +85,38 @@ export const planOf = (s: State, callsign: string): FlightPlan | undefined => {
 
 export const nameOf = (s: State, callsign: string) => shownCallsign(callsign, planOf(s, callsign));
 
+export const stripOf = (s: State, callsign: string) => s.strips.find((x) => x.callsign === callsign);
+/** Mit Station gilt der geteilte Besitzer im Strip, ohne Station nur die lokale Liste. */
+export const isAssumed = (s: State, callsign: string) => (s.station ? stripOf(s, callsign)?.owner === s.station : s.assumed.includes(callsign));
+
 export function toggleAssume(callsign: string) {
-  const on = state.assumed.includes(callsign);
-  const assumed = on ? state.assumed.filter((c) => c !== callsign) : [...state.assumed, callsign].slice(-100);
-  save("assumed", assumed);
-  setState({ assumed });
-  if (!on && !state.strips.find((x) => x.callsign === callsign)?.squawk) assignSquawk(callsign);
+  const on = isAssumed(state, callsign);
+  const strip = stripOf(state, callsign);
+  if (state.station) {
+    if (!on && strip?.owner && strip.handoff !== state.station) return system(`${nameOf(state, callsign)} gehört ${strip.owner} – dort TRANSFER anfragen`);
+    saveStrip(callsign, { owner: on ? "" : state.station, handoff: "" });
+  } else {
+    const assumed = on ? state.assumed.filter((c) => c !== callsign) : [...state.assumed, callsign].slice(-100);
+    save("assumed", assumed);
+    setState({ assumed });
+  }
+  if (!on && !strip?.squawk) assignSquawk(callsign);
+}
+
+/** Status/Freigabe setzen: erfüllte Anfragen verschwinden, der Strip wandert in die passende Spalte. */
+export function setStatus(callsign: string, patch: Partial<Strip>) {
+  const next = { ...stripOf(state, callsign), ...patch };
+  const rank = ["CLR", "SU", "PB", "TX", "ALU", "DEP"];
+  const now = next.status ? rank.indexOf(next.status) : next.clrd ? 0 : -1;
+  const bay: StripBay | undefined = next.status === "DEP" ? "AIRBORNE" : next.status === "ALU" ? "DEPARTURE" : next.status === "TX" ? "TAXI" : next.status || next.clrd ? "CLEARED" : undefined;
+  saveStrip(callsign, { ...patch, ...(bay && { bay }), ...(next.req && now >= rank.indexOf(next.req) && { req: "", reqAt: "" }) });
+}
+
+/** Stationen für eine Übergabe: im Spiel besetzte, sonst alle am eigenen Flughafen. */
+export function handoffTargets(s: State) {
+  const online = s.positions.filter((p) => p.holder).map((p) => `${p.airport}_${p.position}`);
+  const own = ["CTR", "TWR", "GND"].map((p) => `${s.station?.split("_")[0]}_${p}`);
+  return [...new Set([...online, ...own])].filter((id) => id !== s.station);
 }
 
 export const assignSquawk = (callsign: string) =>
@@ -87,7 +125,8 @@ export const assignSquawk = (callsign: string) =>
 /* Geteilte Strips: eigene Änderungen sammeln, senden, Stand des Raums übernehmen. */
 const outbox = new Map<string, Strip | null>();
 let syncing = false;
-const room = () => (state.station ? `${state.server}-${state.station.split("_")[0]}` : null);
+// Ein Raum je Server, damit Übergaben auch zwischen Flughäfen ankommen.
+const room = () => (state.station ? `${state.server}-PTFS` : null);
 
 export async function syncStrips() {
   const here = room();
@@ -129,7 +168,7 @@ export function leaveRoom() {
 }
 
 export function login(station: string | null) {
-  if (station?.split("_")[0] !== state.station?.split("_")[0]) leaveRoom();
+  if (!station) leaveRoom();
   save("station", station);
   setState({
     station,
@@ -156,7 +195,7 @@ export function saveStrip(callsign: string, patch: Partial<Strip>) {
     { callsign, bay: (arrival ? "ARRIVAL" : "PENDING") as StripBay, order: Date.now(), squawk: "", clearedFl: "", runway: "", procedure: "", note: "" };
   const next = { ...base, ...patch };
   if (!/^([0-7]{4})?$/.test(next.squawk)) return system("Squawk: 4 Ziffern von 0 bis 7");
-  const strips = [...state.strips.filter((x) => x.callsign !== callsign), next].slice(-200);
+  const strips = [...state.strips.filter((x) => x.callsign !== callsign), next].slice(-500);
   save("strips", strips);
   setState({ strips });
   changeStrip(callsign, next);

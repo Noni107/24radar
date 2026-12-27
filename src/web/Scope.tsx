@@ -1,9 +1,10 @@
 import { useEffect, useRef } from "react";
 import { airportPositions, fixes } from "../shared/navdata/Fixes.ts";
 import { STUDS_PER_NM, bearing, distanceNm, project, resolveRoute, type Point } from "../shared/geo.ts";
-import { getState, nameOf, planOf, select, setState, subscribe, toggleAssume } from "./store.ts";
+import { getState, isAssumed, nameOf, planOf, saveStrip, select, setState, subscribe, toggleAssume } from "./store.ts";
 import { stationAirports } from "../shared/station.ts";
-import { drawBase, drawRunways, maps } from "./layers.ts";
+import { icaoType, wake } from "../shared/aircraft.ts";
+import { drawBase, drawRunways, frameFor, maps } from "./layers.ts";
 
 export interface SectorLine { name?: string; color?: string; closed?: boolean; points: [number, number][] }
 export function parseSectorFile(text: string): SectorLine[] {
@@ -14,18 +15,24 @@ export function parseSectorFile(text: string): SectorLine[] {
   return data.lines;
 }
 
-export const view = { x: 0, y: 0, scale: 0.008 };
+const mainView = { x: 0, y: 0, scale: 0.008 };
 export const cursor: { p: Point } = { p: { x: 0, y: 0 } };
 const tagOffset = new Map<string, Point>();
 
-export function Scope() {
+export function Scope({ kind = "main", airport = "" }: { kind?: "main" | "gnd" | "app"; airport?: string }) {
   const ref = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
+    // Jede Ansicht hat ihren eigenen Ausschnitt; die Hauptansicht behält ihren beim Umschalten.
+    const view = kind === "main" ? mainView : { x: 0, y: 0, scale: 0.02 };
+    let framed = kind === "main";
     const canvas = ref.current!;
     const ctx = canvas.getContext("2d")!;
-    let dirty = true, frame = 0, sectorSrc = "", sectors: SectorLine[] = [], focusN = 0;
+    let dirty = true, frame = 0, sectorSrc = "", sectors: SectorLine[] = [], focusN = kind === "main" ? 0 : (getState().focus?.n ?? 0);
     let measure: { a: Point; b: Point } | null = null;
+    let qdm: { a: Point; b: Point; keep: boolean } | null = null;
+    const fixed: { a: Point; b: Point }[] = [];
+    let hover: string | null = null, ctrl = false;
     let drag: { kind: "pan" | "measure" | "tag"; x: number; y: number; moved: boolean; id?: string; menu?: boolean } | null = null;
     let tags: { id: string; x: number; y: number; w: number; h: number }[] = [];
 
@@ -45,6 +52,10 @@ export function Scope() {
       const dpr = window.devicePixelRatio || 1;
       if (canvas.width !== Math.round(W() * dpr) || canvas.height !== Math.round(H() * dpr)) {
         canvas.width = Math.round(W() * dpr); canvas.height = Math.round(H() * dpr);
+      }
+      if (!framed && W() > 0) {
+        const f = frameFor(kind as "gnd" | "app", airport, s.atis.find((a) => a.airport === airport)?.content ?? "", W(), H());
+        if (f) { Object.assign(view, f); framed = true; }
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.fillStyle = c.background; ctx.fillRect(0, 0, W(), H());
@@ -104,9 +115,10 @@ export function Scope() {
         }
       }
 
-      const plan = sel && planOf(s, sel.callsign);
+      const routed = ctrl && hover ? s.aircraft.find((a) => a.callsign === hover) : sel;
+      const plan = routed && planOf(s, routed.callsign);
       if (plan) {
-        const { points } = resolveRoute(plan, s.strips.find((z) => z.callsign === sel.callsign)?.runway);
+        const { points } = resolveRoute(plan, s.strips.find((z) => z.callsign === routed!.callsign)?.runway);
         ctx.strokeStyle = ctx.fillStyle = c.routeColor;
         ctx.setLineDash([8, 5]); line(points); ctx.setLineDash([]);
         for (const p of points) ctx.fillText(p.id, sx(p.x) + 5, sy(p.y) + 14);
@@ -125,18 +137,21 @@ export function Scope() {
       tags = [];
       const mine = stationAirports(s.station);
       // Ausgewählte und übernommene Boxen zuletzt zeichnen, damit sie oben liegen.
-      const rank = (id: string) => (id === s.selected ? 2 : s.assumed.includes(id) ? 1 : 0);
+      const rank = (id: string) => (id === hover ? 3 : id === s.selected ? 2 : isAssumed(s, id) ? 1 : 0);
       for (const a of [...s.aircraft].sort((x, y) => rank(x.callsign) - rank(y.callsign))) {
         if (a.isOnGround && !c.showGround) continue;
         const x = sx(a.position.x), y = sy(a.position.y);
         if (x < -100 || y < -100 || x > W() + 100 || y > H() + 100) continue;
         const lv = level.get(a.callsign);
         const p = planOf(s, a.callsign);
-        const assumed = s.assumed.includes(a.callsign);
+        const assumed = isAssumed(s, a.callsign);
+        const strip = s.strips.find((z) => z.callsign === a.callsign);
+        const incoming = !!s.station && strip?.handoff === s.station;
         const alarm = a.isEmergencyOccuring || lv === "critical" ? c.criticalColor : lv === "warning" ? c.warningColor : null;
-        // Farbe: Alarm > übernommen > Abflug/Ankunft der Station > sonstige.
-        const accent = alarm ?? (assumed ? c.aircraftColor : p && mine.includes(p.departing) ? "#5ab0ff"
-          : p && mine.includes(p.arriving) ? "#ffb74a" : "#8fa3ad");
+        // EuroScope-Schema: übernommene Abflüge blau, Ankünfte gelb; nicht übernommene grau.
+        const arriving = !!p && mine.includes(p.arriving) && !mine.includes(p.departing);
+        const base = assumed ? (arriving ? "#ffd84a" : "#5ab0ff") : "#9fb0b8";
+        const accent = alarm ?? (s.marked.includes(a.callsign) ? "#e58bff" : base);
         ctx.strokeStyle = ctx.fillStyle = accent;
         const h = (s.history[a.callsign] ?? []).slice(-c.historyDots - 1, -1);
         h.forEach(([hx, hy], i) => { ctx.globalAlpha = 0.25 + (0.55 * (i + 1)) / h.length; ctx.fillRect(sx(hx) - 1, sy(hy) - 1, 2, 2); });
@@ -157,21 +172,29 @@ export function Scope() {
         const altColor = vs > 200 ? "#6fd3ff" : vs < -200 ? "#ffa861" : "#e8eef0";
         type Cell = [string, string];
         const rows: Cell[][] = [[[alt, altColor], [`${Math.round(a.groundSpeed)}kt`, "#b9f2a1"]]];
-        const open = assumed || a.callsign === s.selected;
+        const open = assumed || incoming || a.callsign === s.selected || a.callsign === hover;
+        const owner = strip?.owner?.split("_")[1];
         if (open) {
-          const st = s.strips.find((z) => z.callsign === a.callsign);
-          rows.push([[`${String(Math.round(a.heading)).padStart(3, "0")}°`, "#d9b8ff"], [a.aircraftType, "#c4ced3"]]);
-          if (p?.departing || p?.arriving) rows.push([[p.departing || "????", "#5ab0ff"], ["→", "#8fa3ad"], [p.arriving || "????", "#ffb74a"]]);
-          const procs = p ? resolveRoute(p, st?.runway).procedures : [];
-          if (procs.length) rows.push(procs.map((t): Cell => [t.replace(" (Variante offen)", ""), "#7fe0d0"]));
-          const given: Cell[] = [];
-          if (st?.clearedFl) given.push([`CFL ${st.clearedFl}`, "#ffe36b"]);
-          if (st?.runway) given.push([`RW ${st.runway}`, "#6dff8f"]);
-          if (st?.squawk) given.push([`SQ ${st.squawk}`, "#ff9ad5"]);
-          if (given.length) rows.push(given);
+          const st = strip;
+          if (a.isOnGround) {
+            rows.push([[icaoType(a.aircraftType), "#c4ced3"], [wake(a.aircraftType), "#c4ced3"], [st?.status || "STS", "#7fe0d0"]]);
+            rows.push([[`STD ${st?.stand || "–"}`, "#ffe36b"], [`RW ${st?.runway || "–"}`, "#6dff8f"], ...(st?.procedure ? [[st.procedure, "#7fe0d0"] as Cell] : [])]);
+          } else {
+            rows[0].push([`CFL ${st?.clearedFl || "–"}`, "#ffe36b"], [`ASP ${st?.spd || "–"}`, "#b9f2a1"]);
+            rows.push([[`${String(Math.round(a.heading)).padStart(3, "0")}°`, "#d9b8ff"], [`${icaoType(a.aircraftType)}/${wake(a.aircraftType)}`, "#c4ced3"], [p?.arriving || "????", "#ffb74a"]]);
+            const procs = p ? resolveRoute(p, st?.runway).procedures : [];
+            if (procs.length) rows.push(procs.map((t): Cell => [t.replace(" (Variante offen)", ""), "#7fe0d0"]));
+          }
+          if (st?.squawk) rows.push([[`SQ ${st.squawk}`, "#ff9ad5"]]);
         }
+        if (strip?.note) rows.push([[`/${strip.note}`, "#e8eef0"]]);
+        const flags: Cell[] = [];
+        if (strip?.ctl) flags.push(["CTL", "#4dff6a"]);
+        if (incoming) flags.push([`ÜBERGABE von ${strip!.owner || "?"}`, "#ffa326"]);
+        else if (strip?.handoff && assumed) flags.push([`→ ${strip.handoff}`, "#ffa326"]);
+        if (flags.length) rows.push(flags);
 
-        const title = nameOf(s, a.callsign) + (a.isEmergencyOccuring ? "  EMG" : "");
+        const title = nameOf(s, a.callsign) + (owner ? `  ${owner}` : "") + (a.isEmergencyOccuring ? "  EMG" : "");
         const bold = `bold ${c.tagSize + 1}px Consolas, monospace`, plain = `${c.tagSize}px Consolas, monospace`;
         const lh = c.tagSize + 3, gap = 6, pad = 5;
         ctx.font = plain;
@@ -179,7 +202,7 @@ export function Scope() {
         ctx.font = bold;
         const w = Math.ceil(Math.max(ctx.measureText(title).width, ...widths)) + pad * 2;
         const height = (rows.length + 1) * lh + 4;
-        const off = tagOffset.get(a.callsign) ?? { x: 18, y: -34 };
+        const off = tagOffset.get(kind + a.callsign) ?? { x: 18, y: -34 };
         const tx = Math.round(x + off.x), ty = Math.round(y + off.y);
 
         ctx.strokeStyle = accent; ctx.globalAlpha = 0.6;
@@ -190,6 +213,7 @@ export function Scope() {
         ctx.lineWidth = a.callsign === s.selected ? 2 : 1;
         ctx.strokeStyle = a.callsign === s.selected ? c.selectedColor : accent;
         ctx.strokeRect(tx, ty, w, height);
+        if (incoming) { ctx.strokeStyle = "#ffa326"; ctx.lineWidth = 2; ctx.strokeRect(tx - 3, ty - 3, w + 6, height + 6); }
         ctx.lineWidth = 1;
         ctx.fillStyle = "#06121a"; ctx.fillText(title, tx + pad, ty + lh - 3);
         ctx.font = plain;
@@ -201,6 +225,20 @@ export function Scope() {
       }
       ctx.font = `${c.tagSize}px Consolas, monospace`;
 
+      // Abstandsverbindungen folgen beiden Flugzeugen und enden bei der Landung.
+      ctx.strokeStyle = ctx.fillStyle = "#7fe0d0";
+      for (const [i, j] of s.seps) {
+        const a = s.aircraft.find((x) => x.callsign === i), b = s.aircraft.find((x) => x.callsign === j);
+        if (!a || !b || a.isOnGround || b.isOnGround) continue;
+        line([a.position, b.position]);
+        ctx.fillText(`${distanceNm(a.position, b.position).toFixed(1)} NM`, (sx(a.position.x) + sx(b.position.x)) / 2 + 4, (sy(a.position.y) + sy(b.position.y)) / 2 - 4);
+      }
+      ctx.strokeStyle = ctx.fillStyle = "#e8eef0";
+      for (const q of [...fixed, ...(qdm ? [qdm] : [])]) {
+        line([q.a, q.b]);
+        const brg = (Math.round(bearing(q.a, q.b) / 5) * 5) % 360, deg = (v: number) => String(v || 360).padStart(3, "0");
+        ctx.fillText(`${distanceNm(q.a, q.b).toFixed(1)} NM  ${deg(brg)}° / ${deg((brg + 180) % 360)}°`, sx(q.b.x) + 8, sy(q.b.y));
+      }
       if (measure) {
         ctx.strokeStyle = ctx.fillStyle = "#fff";
         line([measure.a, measure.b]);
@@ -215,7 +253,7 @@ export function Scope() {
     const redraw = () => { dirty = true; };
     const unsub = subscribe(() => {
       const f = getState().focus;
-      if (f && f.n !== focusN) { focusN = f.n; view.x = f.x; view.y = f.y; view.scale = f.scale ?? Math.max(view.scale, 0.02); }
+      if (f && f.n !== focusN && kind !== "gnd") { focusN = f.n; view.x = f.x; view.y = f.y; view.scale = f.scale ?? Math.max(view.scale, 0.02); }
       if (!getState().measuring && !drag) measure = null;
       redraw();
     });
@@ -243,6 +281,9 @@ export function Scope() {
     const move = (e: PointerEvent) => {
       const p = at(e);
       cursor.p = world(p.x, p.y);
+      const over = drag ? hover : (hit(p)?.id ?? null);
+      if (over !== hover || ctrl !== e.ctrlKey) { hover = over; ctrl = e.ctrlKey; redraw(); }
+      if (qdm) { qdm.b = cursor.p; redraw(); }
       window.dispatchEvent(new Event("scope-cursor"));
       if (!drag) return;
       const dx = p.x - drag.x, dy = p.y - drag.y;
@@ -250,18 +291,22 @@ export function Scope() {
       drag.moved = true;
       if (drag.kind === "measure") measure!.b = cursor.p;
       else if (drag.kind === "tag") {
-        const o = tagOffset.get(drag.id!) ?? { x: 18, y: -34 };
-        tagOffset.set(drag.id!, { x: o.x + dx, y: o.y + dy });
+        const o = tagOffset.get(kind + drag.id!) ?? { x: 18, y: -34 };
+        tagOffset.set(kind + drag.id!, { x: o.x + dx, y: o.y + dy });
         drag.x = p.x; drag.y = p.y;
       } else { view.x -= dx / view.scale; view.y -= dy / view.scale; drag.x = p.x; drag.y = p.y; }
       redraw();
     };
     const up = (e: PointerEvent) => {
-      if (drag && !drag.moved && drag.kind !== "measure") select(hit(at(e))?.id ?? null);
+      if (drag && !drag.moved && drag.kind !== "measure") {
+        const id = hit(at(e))?.id ?? null, from = getState().sepFrom;
+        if (from && id && id !== from) setState({ seps: [...getState().seps, [from, id] as [string, string]], sepFrom: null });
+        else select(id);
+      }
       if (drag?.kind === "measure") {
         if (!drag.moved) measure = null;
         // Rechtsklick ohne Ziehen auf ein Flugzeug öffnet das Menü.
-        setState({ measuring: false, menu: drag.menu && !drag.moved && drag.id ? { callsign: drag.id, x: drag.x, y: drag.y } : null });
+        setState({ measuring: false, menu: drag.menu && !drag.moved && drag.id ? { callsign: drag.id, x: drag.x + canvas.parentElement!.offsetLeft, y: drag.y + canvas.parentElement!.offsetTop } : null });
       }
       drag = null;
       redraw();
@@ -275,12 +320,41 @@ export function Scope() {
     };
     const wheel = (e: WheelEvent) => {
       e.preventDefault();
-      const step = getState().settings.zoomStep, p = at(e);
+      const p = at(e), h = hit(p), st = getState();
+      // Mausrad über der Box eines übernommenen Flugzeugs: Höhe, mit Shift Geschwindigkeit.
+      const a = h?.tag ? st.aircraft.find((x) => x.callsign === h.id) : undefined;
+      if (a && !a.isOnGround && isAssumed(st, a.callsign)) {
+        const z = st.strips.find((x) => x.callsign === a.callsign);
+        const up = (e.deltaY || e.deltaX) < 0 ? 1 : -1;
+        if (e.shiftKey) {
+          const spd = Number(z?.spd) || Math.round(a.speed / 10) * 10;
+          saveStrip(a.callsign, { spd: String(Math.max(100, Math.min(600, spd + up * 10))) });
+        } else {
+          const fl = Number(z?.clearedFl) || Math.round(a.altitude / 1000) * 10;
+          const step = fl < 30 || (fl === 30 && up < 0) ? 5 : 10;
+          saveStrip(a.callsign, { clearedFl: String(Math.max(5, Math.min(500, fl + up * step))).padStart(3, "0") });
+        }
+        return;
+      }
+      const step = st.settings.zoomStep;
       zoom(e.deltaY < 0 ? step : 1 / step, p.x, p.y);
     };
-    const key = (e: Event) => zoom((e as CustomEvent<number>).detail);
+    const key = (e: Event) => { if (kind !== "gnd") zoom((e as CustomEvent<number>).detail); };
     const menu = (e: Event) => e.preventDefault();
-    const dbl = (e: MouseEvent) => { const h = hit(at(e)); if (h) toggleAssume(h.id); };
+    const dbl = (e: MouseEvent) => {
+      const p = at(e), h = hit(p);
+      if (h) return toggleAssume(h.id);
+      // QDM: Doppelklick startet, der nächste beendet; mit Shift bleibt die Linie stehen.
+      if (qdm) { if (qdm.keep) fixed.push({ a: qdm.a, b: qdm.b }); qdm = null; }
+      else { const w = world(p.x, p.y); qdm = { a: w, b: w, keep: e.shiftKey }; }
+      redraw();
+    };
+    const keys = (e: KeyboardEvent) => {
+      if (e.key === "Control") { ctrl = e.type === "keydown"; redraw(); }
+      if (e.key === "Escape") { qdm = null; fixed.length = 0; redraw(); }
+    };
+    window.addEventListener("keydown", keys);
+    window.addEventListener("keyup", keys);
     canvas.addEventListener("pointerdown", down);
     canvas.addEventListener("pointermove", move);
     canvas.addEventListener("pointerup", up);
@@ -297,8 +371,9 @@ export function Scope() {
       canvas.removeEventListener("pointerdown", down); canvas.removeEventListener("pointermove", move);
       canvas.removeEventListener("pointerup", up); canvas.removeEventListener("wheel", wheel);
       canvas.removeEventListener("contextmenu", menu); canvas.removeEventListener("dblclick", dbl); window.removeEventListener("scope-zoom", key);
+      window.removeEventListener("keydown", keys); window.removeEventListener("keyup", keys);
     };
-  }, []);
+  }, [kind, airport]);
 
   return <canvas ref={ref} className="absolute inset-0 h-full w-full cursor-crosshair touch-none" />;
 }

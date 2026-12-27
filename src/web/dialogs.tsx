@@ -51,14 +51,14 @@ const LABELS: Partial<Record<keyof S, string>> = {
   background: "Hintergrund", aircraftColor: "Flugzeuge", selectedColor: "Auswahl", mapColor: "Karte", landColor: "Land", boundaryColor: "Sektorgrenzen", runwayColor: "Runways", routeColor: "Route", warningColor: "Warnung", criticalColor: "Kritisch",
   tagSize: "Callsign-Größe", symbolSize: "Symbolgröße", vectorSec: "Heading-Vektor (s)", historyDots: "Trail-Punkte", ringNm: "Ringabstand (NM)", ringCount: "Anzahl Ringe",
   zoomStep: "Zoomschritt", updateSec: "Aktualisierung (s)", showFixes: "Waypoints", showFixNames: "Waypoint-Namen immer", showNavaids: "Navaids", showAirports: "Flughäfen",
-  showRunways: "Runways", showSectors: "Eigene Linien", showCoast: "Küsten", showBoundaries: "Sektorgrenzen", showGroundMap: "Bodenlayout (Zoom)", allCenterlines: "Alle Bahnen der Station", finalNm: "Anfluglinie (NM)", awdevPlans: "Flugpläne via AWDEV", showRings: "Range Rings", showTags: "Labels", showGround: "Bodenverkehr",
+  showRunways: "Runways", showSectors: "Eigene Linien", showCoast: "Küsten", showBoundaries: "Sektorgrenzen", showGroundMap: "Bodenlayout (Zoom)", allCenterlines: "Alle Bahnen der Station", finalNm: "Anfluglinie (NM)", glideDeg: "Gleitweg (Grad)", defaultClimb: "Standard Initial Climb", awdevPlans: "Flugpläne via AWDEV", showRings: "Range Rings", showTags: "Labels", showGround: "Bodenverkehr",
   conflicts: "Konflikterkennung", sound: "Warntöne", conflictNm: "Min. lateral (NM)", conflictFt: "Min. vertikal (ft)", conflictLookSec: "Vorausschau (s)", conflictFloorFt: "Ignorieren unter (ft)",
   keySearch: "Taste: Kommandozeile", keyMeasure: "Taste: Messen", keyRings: "Taste: Ringe", keyFixes: "Taste: Waypoints",
-  keyTags: "Taste: Labels", keyList: "Taste: Flight List", keyStrips: "Taste: Strips", keyCenter: "Taste: Zentrieren", keyStation: "Taste: Station", keySequence: "Taste: Sequenz", keyAssume: "Taste: Assume",
+  keyTags: "Taste: Labels", keyList: "Taste: Flight List", keyStrips: "Taste: Strips", keyCenter: "Taste: Zentrieren", keyStation: "Taste: Station", keySequence: "Taste: Sequenz", keyAssume: "Taste: Assume", keySplit: "Taste: Split",
 };
 const LIMITS: Partial<Record<keyof S, [number, number, number]>> = {
   tagSize: [8, 20, 1], symbolSize: [4, 20, 1], vectorSec: [0, 300, 15], historyDots: [0, 39, 1], ringNm: [1, 50, 1], ringCount: [1, 10, 1],
-  zoomStep: [1.05, 2, 0.05], updateSec: [1, 10, 1], conflictNm: [0.5, 10, 0.5], conflictFt: [100, 3000, 100], conflictLookSec: [0, 180, 15], conflictFloorFt: [0, 5000, 100], finalNm: [2, 15, 1],
+  zoomStep: [1.05, 2, 0.05], updateSec: [1, 10, 1], conflictNm: [0.5, 10, 0.5], conflictFt: [100, 3000, 100], conflictLookSec: [0, 180, 15], conflictFloorFt: [0, 5000, 100], finalNm: [2, 15, 1], glideDeg: [2, 6, 0.5],
 };
 
 export function Settings() {
@@ -101,7 +101,7 @@ export function Help() {
     <pre className="whitespace-pre-wrap">{`Maus: ziehen = Karte · Rad = Zoom · Klick = Flugzeug wählen · Label ziehen
       rechte Taste ziehen = messen · Rechtsklick auf Flugzeug = Menü
 Tasten: ${k.keySearch} Kommando · ${k.keyMeasure} Messen · ${k.keyRings} Ringe · ${k.keyFixes} Waypoints · ${k.keyTags} Labels
-        ${k.keyList} Flight List · ${k.keyStrips} Strips · ${k.keyStation} Station · ${k.keySequence} Sequenz · ${k.keyCenter} zentrieren · ${k.keyAssume} Assume (oder Doppelklick) · +/- Zoom · Esc abwählen
+        ${k.keyList} Flight List · ${k.keyStrips} Strips · ${k.keyStation} Station · ${k.keySequence} Sequenz · ${k.keyCenter} zentrieren · ${k.keyAssume} Assume (oder Doppelklick) · ${k.keySplit} Split · Strg+K Flughafensuche · F2 Vorhersagelinien · Shift+F Flugplan · Strg+Maus = Route zeigen · Mausrad auf übernommener Box = Höhe, mit Shift = Speed · Doppelklick ins Leere = QDM (Shift: dauerhaft) · +/- Zoom · Esc abwählen
 Kommandos: .find CALLSIGN   .center ICAO|FIX   .rings NM   .vector SEK   .apt ICAO
 
 Presets oben: GND / TWR / APP / CTR zoomen auf den gewählten Flughafen

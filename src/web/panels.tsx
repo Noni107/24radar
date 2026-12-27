@@ -5,7 +5,7 @@ import { bearing, distanceNm, lookupPoint, resolveRoute, secondsToFly } from "..
 import { STRIP_BAYS, type Aircraft, type Strip, type StripBay } from "../shared/types.ts";
 import { concernsStation, stationAirports } from "../shared/station.ts";
 import { activeRunways } from "./layers.ts";
-import { assignSquawk, centerOn, getState, nameOf, toggleAssume, planOf, saveStrip, select, setManualPlan, setState, toggle, useStore, type State } from "./store.ts";
+import { assignSquawk, isAssumed, centerOn, getState, nameOf, toggleAssume, planOf, saveStrip, select, setManualPlan, setState, toggle, useStore, type State } from "./store.ts";
 
 const NA = "n/v";
 const fl = (ft: number) => String(Math.round(ft / 100)).padStart(3, "0");
@@ -49,7 +49,7 @@ export function FlightList() {
 }
 
 function AssumeButton({ id, small }: { id: string; small?: boolean }) {
-  const on = useStore().assumed.includes(id);
+  const on = isAssumed(useStore(), id);
   return (
     <button className={`btn ${on ? "on" : ""}`} onClick={(e) => { e.stopPropagation(); toggleAssume(id); }}>
       {small ? (on ? "✓" : "+") : on ? "UNASSUME" : "ASSUME"}
@@ -80,7 +80,7 @@ export function FlightData() {
   if (!a) return <p>Kein Flugzeug ausgewählt.</p>;
   const p = planOf(s, a.callsign);
   const st = stripOf(s, a.callsign);
-  const assumed = s.assumed.includes(a.callsign);
+  const assumed = isAssumed(s, a.callsign);
   const route = p && resolveRoute(p, st?.runway);
   const dest = p && lookupPoint(p.arriving);
   const nm = dest ? distanceNm(a.position, dest) : null;
@@ -148,14 +148,14 @@ export function Strips() {
   const items = new Map<string, { callsign: string; bay: StripBay; order: number; strip?: Strip; a?: Aircraft }>();
   for (const st of s.strips) {
     const a = s.aircraft.find((x) => x.callsign === st.callsign);
-    if (a && (s.assumed.includes(st.callsign) || concernsStation(mine, planOf(s, st.callsign))))
+    if (a && (isAssumed(s, st.callsign) || concernsStation(mine, planOf(s, st.callsign))))
       items.set(st.callsign, { callsign: st.callsign, bay: st.bay, order: st.order, strip: st, a });
   }
   for (const a of s.aircraft) {
     if (items.has(a.callsign)) continue;
     const p = planOf(s, a.callsign);
     const departing = !!p && mine.includes(p.departing);
-    if (departing || concernsStation(mine, p) || s.assumed.includes(a.callsign))
+    if (departing || concernsStation(mine, p) || isAssumed(s, a.callsign))
       items.set(a.callsign, { callsign: a.callsign, bay: departing ? "PENDING" : "ARRIVAL", order: 0, a });
   }
   const dest = (c: string) => planOf(s, c)?.arriving ?? "~";
@@ -175,7 +175,7 @@ export function Strips() {
       <div key={it.callsign} draggable className={`strip ${p && mine.includes(p.departing) ? "dep" : "arr"} ${s.selected === it.callsign ? "sel" : ""}`}
         onClick={() => select(it.callsign)} onDragStart={(e) => e.dataTransfer.setData("text/plain", it.callsign)}
         onDragOver={(e) => e.preventDefault()} onDrop={(e) => drop(e, it.bay, it.order - 1)}>
-        <div className="flex justify-between gap-1"><b className={s.assumed.includes(it.callsign) ? "text-green-400" : "text-white"}>{nameOf(s, it.callsign)}</b>
+        <div className="flex justify-between gap-1"><b className={isAssumed(s, it.callsign) ? "text-green-400" : "text-white"}>{nameOf(s, it.callsign)}</b>
           <span className={it.a?.isEmergencyOccuring ? "text-red-500" : "text-gray-400"}>{it.a?.isEmergencyOccuring ? "EMG" : it.a?.isOnGround ? "GND" : "AIR"}</span></div>
         <div className="truncate text-gray-300">{p ? `${p.departing}→${p.arriving} F${p.flightlevel}` : it.a?.aircraftType ?? NA}</div>
         {given && <div className="truncate text-yellow-300" title={given}>{given}</div>}
@@ -287,50 +287,6 @@ export function Log() {
     <div className="flex h-full flex-col-reverse overflow-y-auto">
       {[...s.log].reverse().map((m, i) => <div key={i} className="text-yellow-300"><span className="text-gray-500">{new Date(m.at).toISOString().slice(11, 16)}</span> {m.text}</div>)}
     </div>
-  );
-}
-
-/** Abflüge und Ankünfte des gewählten Flughafens. */
-export function Sequence() {
-  const s = useStore();
-  const apt = lookupPoint(s.airport);
-  const rows = (key: "arriving" | "departing") => s.aircraft
-    .flatMap((a) => {
-      const p = planOf(s, a.callsign);
-      return apt && p?.[key] === s.airport ? [{ a, p, st: stripOf(s, a.callsign), nm: distanceNm(a.position, apt) }] : [];
-    })
-    .sort((x, y) => x.nm - y.nm);
-  const table = (key: "departing" | "arriving") => {
-    const dep = key === "departing";
-    const list = rows(key);
-    return (
-      <div className="min-w-0 flex-1">
-        <div className={`board ${dep ? "bg-sky-900" : "bg-amber-900"}`}>{dep ? "DEPARTURES" : "ARRIVALS"} ({list.length})</div>
-        <table className="list">
-          <thead><tr><th>CALLSIGN</th><th>TYP</th><th>{dep ? "ZIEL" : "VON"}</th>{dep ? <><th>FL</th><th>RW</th><th>SID</th></> : <><th>ALT</th><th>NM</th><th>ETA</th></>}<th>SQ</th><th>STATUS</th></tr></thead>
-          <tbody>{list.map(({ a, p, st, nm }) => {
-            const eta = !dep && !a.isOnGround ? secondsToFly(nm, a.groundSpeed) : null;
-            const sid = st?.procedure || resolveRoute(p, st?.runway).procedures.find((x) => x.startsWith("SID"))?.split(" ")[1] || "–";
-            return (
-              <tr key={a.callsign} className={s.selected === a.callsign ? "sel" : ""} onClick={() => select(a.callsign)} onDoubleClick={() => centerOn(a.position)}>
-                <td className="text-white">{nameOf(s, a.callsign)}</td><td>{a.aircraftType}</td><td>{dep ? p.arriving : p.departing}</td>
-                {dep ? <><td>{p.flightlevel}</td><td>{st?.runway || "–"}</td><td>{sid}</td></> : <><td>{fl(a.altitude)}</td><td>{nm.toFixed(1)}</td><td>{eta ? `${Math.ceil(eta / 60)} min` : "–"}</td></>}
-                <td className="text-pink-300">{st?.squawk || "----"}</td><td>{st?.bay ?? (a.isOnGround ? "GND" : "AIR")}</td>
-              </tr>
-            );
-          })}</tbody>
-        </table>
-        {!list.length && <p className="text-gray-500">Keine Flüge mit Flugplan.</p>}
-      </div>
-    );
-  };
-  return (
-    <>
-      <select className="fld mb-1" value={s.airport} onChange={(e) => setState({ airport: e.target.value })}>
-        {[...airportData].sort((a, b) => a.code.localeCompare(b.code)).map((a) => <option key={a.code} value={a.code}>{a.code} – {a.name}</option>)}
-      </select>
-      <div className="flex flex-wrap gap-3">{table("departing")}{table("arriving")}</div>
-    </>
   );
 }
 

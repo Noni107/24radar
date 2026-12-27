@@ -49,6 +49,8 @@ export type StripBay = (typeof STRIP_BAYS)[number];
 
 /** Vom Controller gepflegte Daten – NICHT aus der API, nur lokal gespeichert. */
 export interface Strip {
+  // Geteilte Lotsen-Angaben; leer oder fehlend = nicht gesetzt.
+  req?: string; reqAt?: string; stand?: string; climb?: string; clrd?: string; status?: string; owner?: string; handoff?: string; spd?: string; ctl?: string;
   callsign: string;
   bay: StripBay;
   order: number;
